@@ -2,6 +2,8 @@ __pycache__/
 .env
 .DS_Store
 .venv
+.mypy_cache/
+.pytest_cache/
 
 .agents
 skills-lock.json

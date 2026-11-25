@@ -10,12 +10,12 @@ input:
     action: redact
   - type: keyword
     name: denylist
-    file: denylist.txt
+    file: core/prompt/denylist.txt
     action: block
   - type: embedding
     name: known_jailbreaks
     mode: deny
-    examples: jailbreaks.txt
+    examples: core/prompt/jailbreaks.txt
     model: nvidia/nemotron-3.5-embed-1b:free
     threshold: 0.82
   - type: llm_judge
