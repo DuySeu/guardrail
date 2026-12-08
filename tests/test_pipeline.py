@@ -1,14 +1,19 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from typing import ClassVar
+
+import pytest
 
 from core import (
     Action,
     CommonParams,
     GuardContext,
     GuardDeps,
+    Guardrail,
     GuardResult,
+    Stage,
     load_guardrail,
     register_guard,
 )
@@ -178,3 +183,19 @@ def test_only_ignores_next(tmp_path):
     decision = _check(_routed(tmp_path, lines).only("input", "test_a"))
     assert [r.guard for r in decision.results] == ["test_a"]
     assert decision.action is Action.ALLOW
+
+
+def _step(type_name, mode="allow", next=None):
+    return StepGuard(StepParams(type=type_name, mode=mode, next=next), GuardDeps(base_dir=Path(".")))
+
+
+def test_direct_guards_without_next_run_in_order():
+    guardrail = Guardrail({Stage.INPUT: [_step("test_a"), _step("test_b", mode="block")]})
+    decision = _check(guardrail)
+    assert decision.action is Action.BLOCK
+    assert [r.guard for r in decision.results] == ["test_a", "test_b"]
+
+
+def test_direct_cycle_is_rejected():
+    with pytest.raises(ValueError, match="cycle"):
+        Guardrail({Stage.INPUT: [_step("test_a", next="test_b"), _step("test_b", next="test_a")]})

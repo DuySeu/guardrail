@@ -192,3 +192,13 @@ def test_repo_config_loads():
         "llm_judge",
     ]
     assert [g.name for g in guardrail.guards(Stage.OUTPUT)] == ["regex"]
+
+
+def test_rejects_list_next(tmp_path):
+    body = "input:\n  - {type: max_length, limit: 3, next: [end]}\n"
+    assert "input/max_length: next must be a guard type or 'end'" in _route_error(tmp_path, body)
+
+
+def test_end_is_case_sensitive(tmp_path):
+    body = "input:\n  - {type: max_length, limit: 3, next: End}\n"
+    assert "next 'End' is not a guard in this stage" in _route_error(tmp_path, body)

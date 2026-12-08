@@ -27,6 +27,15 @@ class Guardrail:
     ) -> None:
         self._guards = {stage: tuple(guards.get(stage, ())) for stage in Stage}
         self._owned_clients = tuple(owned_clients)
+        # load_config validates YAML routes; guards passed in code get a cycle check here
+        for stage, stage_guards in self._guards.items():
+            seen: set[int] = set()
+            index = 0 if stage_guards else None
+            while index is not None:
+                if index in seen:
+                    raise ValueError(f"guard route in '{stage}' has a cycle")
+                seen.add(index)
+                index = _next_index(stage_guards, index)
 
     async def check_input(self, text: str) -> Decision:
         return await self._run(text, GuardContext(stage=Stage.INPUT))
@@ -59,18 +68,16 @@ class Guardrail:
     # Run from the first guard along each passing guard's next until a block or the end
     async def _run(self, text: str, context: GuardContext) -> Decision:
         guards = self._guards[context.stage]
-        by_name = {g.name: g for g in guards}
         results: list[GuardResult] = []
         current = text
-        guard = guards[0] if guards else None
-        while guard is not None:
-            result = await _run_guard(guard, current, context)
+        index = 0 if guards else None
+        while index is not None:
+            result = await _run_guard(guards[index], current, context)
             results.append(result)
             current = result.text
             if result.action is Action.BLOCK:
                 break
-            # A next outside this guardrail (only() keeps one guard) ends the stage like END
-            guard = by_name.get(guard.params.next)
+            index = _next_index(guards, index)
         return decide(current, results)
 
 
@@ -98,6 +105,16 @@ def load_guardrail(
         stage: [build_guard(e["type"], e, deps) for e in entries] for stage, entries in stages.items()
     }
     return Guardrail(guards, owned)
+
+
+# Position of the guard after guards[index] passes, or None when the stage ends.
+# No next (guards built in code) falls through to the following guard; a next
+# outside this guardrail (only() keeps one guard) ends the stage like END.
+def _next_index(guards: Sequence[Guard], index: int) -> int | None:
+    target = guards[index].params.next
+    if target is None:
+        return index + 1 if index + 1 < len(guards) else None
+    return next((i for i, g in enumerate(guards) if g.name == target), None)
 
 
 # Run one guard with its timeout, turning any failure into a result per on_error

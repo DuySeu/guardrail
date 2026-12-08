@@ -58,6 +58,8 @@ def _route_errors(stage: Stage, entries: list[dict[str, Any]]) -> list[str]:
         target = entry.get("next")
         if target is None:
             errors.append(f"{stage}/{guard}: missing 'next'")
+        elif not isinstance(target, str):
+            errors.append(f"{stage}/{guard}: next must be a guard type or '{END}'")
         elif target != END and target not in by_type:
             errors.append(f"{stage}/{guard}: next '{target}' is not a guard in this stage")
     # A broken next already explains why later guards are unreachable
