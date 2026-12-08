@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 
 import pytest
 
-from core import Action, GuardrailConfigError, load_guardrail
+from core import Action, GuardrailConfigError, Stage, load_guardrail
 from tests.fakes import FakeChatClient, FakeEmbedder
 
 JUDGE = "  - {type: llm_judge, model: m, categories: [x], threshold: 0.5, next: end}\n"
@@ -177,3 +178,17 @@ def test_accepts_valid_route(tmp_path):
     )
     guardrail = load_guardrail(_write(tmp_path, body))
     assert asyncio.run(guardrail.check_input("x")).action is Action.BLOCK
+
+
+def test_repo_config_loads():
+    path = Path(__file__).parent.parent / "config.yaml"
+    guardrail = load_guardrail(path, chat_client=FakeChatClient([]), embedder=FakeEmbedder({}))
+    assert [g.name for g in guardrail.guards(Stage.INPUT)] == [
+        "max_length",
+        "regex",
+        "keyword",
+        "embedding",
+        "decision_model",
+        "llm_judge",
+    ]
+    assert [g.name for g in guardrail.guards(Stage.OUTPUT)] == ["regex"]
