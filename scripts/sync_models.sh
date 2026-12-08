@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Sync free OpenRouter chat, embedding and rerank models into ModelId in core/constants.py
+# Sync free OpenRouter chat, embedding, rerank and decision models into ModelId in core/constants.py
 #
 # Chat:       https://openrouter.ai/models?max_price=0&output_modalities=text&input_modalities=text&supported_parameters=tools&max_output_price=0
 # Embeddings: https://openrouter.ai/models?max_price=0&output_modalities=embeddings&input_modalities=text&max_output_price=0
 # Rerank:     https://openrouter.ai/models?max_price=0&output_modalities=rerank&input_modalities=text&max_output_price=0
-# All three require prompt and completion price "0". Rerank also requires a ":free" id, since paid rerank models report "0" too (billed per search).
+# Decisions:  https://openrouter.ai/models?output_modalities=decisions&max_price=0
+# All require prompt and completion price "0". Rerank also requires a ":free" id, since paid rerank models report "0" too (billed per search).
+# Decision models must have every price "0", since some bill per request (pricing.request).
 #
 # ./scripts/sync_models.sh
 set -euo pipefail
@@ -61,7 +63,23 @@ def is_free_rerank(model: dict) -> bool:
     )
 
 
-BLOCKS = {"OPENROUTER": is_free_chat, "OPENROUTER-EMBED": is_free_embedding, "OPENROUTER-RERANK": is_free_rerank}
+def is_free_decision(model: dict) -> bool:
+    architecture = model.get("architecture", {})
+    pricing = model.get("pricing", {})
+    return (
+        is_zero_priced(model)
+        and all(float(price) == 0 for price in pricing.values())
+        and "text" in architecture.get("input_modalities", [])
+        and "decisions" in architecture.get("output_modalities", [])
+    )
+
+
+BLOCKS = {
+    "OPENROUTER": is_free_chat,
+    "OPENROUTER-EMBED": is_free_embedding,
+    "OPENROUTER-RERANK": is_free_rerank,
+    "OPENROUTER-DECISION": is_free_decision,
+}
 
 
 def constant_name(model_id: str) -> str:
