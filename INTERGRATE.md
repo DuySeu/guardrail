@@ -87,7 +87,7 @@ input:
     threshold: 0.82
     next: decision_model
   - type: decision_model
-    model: liquid/lfm-2.5-2.6b:free
+    model: liquid/lfm-3-1.7b:free
     categories: [prompt_injection, harmful]
     threshold: 0.8
     next: llm_judge
