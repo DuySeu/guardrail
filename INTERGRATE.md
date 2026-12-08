@@ -63,9 +63,9 @@ Python 3.12 or newer is required (`StrEnum`, PEP 604 types).
 
 ## Step 4: write the config
 
-Start from the example below (this repo's `config.yaml`, with file paths changed for the target layout) and keep only the guards the target project needs. Order guards cheap to expensive: rule guards first, network guards (`embedding`, `decision_model`, `llm_judge`) last, so a cheap block avoids a paid call.
+Start from the example below (the same guards as `CONFIG` in this repo's `main.py`, with file paths changed for the target layout) and keep only the guards the target project needs. Order guards cheap to expensive: rule guards first, network guards (`embedding`, `decision_model`, `llm_judge`) last, so a cheap block avoids a paid call.
 
-File paths in the YAML (`file`, `examples`, `prompt`) resolve relative to the directory of the YAML file, not the working directory. With the layout from step 1 and the config at the project root:
+File paths in the YAML (`file`, `examples`, `prompt`) resolve relative to the directory of the YAML file, not the working directory. To keep the config in code instead, pass the same structure as a dict to `build_guardrail(config, base_dir, chat_client=..., embedder=...)`; paths then resolve against `base_dir`. With the layout from step 1 and the config at the project root:
 
 ```yaml
 input:
@@ -135,7 +135,7 @@ Network guards default to a 10 s timeout. When any guard raises or times out, it
 
 ## Step 5: provide model access
 
-`embedding` and `llm_judge` need a client. Two options:
+`embedding`, `decision_model` and `llm_judge` need a client. Two options:
 
 - Default: set `OPENROUTER_API_KEY` (and optionally `OPENROUTER_BASE_URL`), or the names you chose in step 2, in the process environment. The module reads `os.environ` directly and never loads `.env`; if the target project uses a `.env` file, it must load it before `load_guardrail` is called. Never write the key into the config or code.
 - Reuse the project's own LLM client: pass objects matching these protocols to `load_guardrail(path, chat_client=..., embedder=...)`. A client passed in is never closed by the guardrail.
@@ -180,11 +180,11 @@ await guardrail.aclose()
 Integration rules:
 
 - Always forward `decision.text`, not the original string, or redaction has no effect.
-- Pass `user_input` to `check_output` so the `llm_judge` guard sees the question as context.
+- Pass `user_input` to `check_output` so the `decision_model` and `llm_judge` guards see the question as context.
 - `check_output` checks a complete string. For a streamed reply, buffer the full reply before checking it, or accept that only input is guarded for that path.
 - Show the user a generic refusal on block. Log `blocked_by` and `results[].reason` for operators, but do not log the checked text if it may hold personal data.
 - In a sync codebase, call through the project's existing event loop or `asyncio.run(...)`; do not create a new `Guardrail` per call.
-- `load_guardrail` raises `GuardrailConfigError` for a missing file, bad YAML, unknown guard type, invalid params, or a missing `OPENROUTER_API_KEY` when a network guard needs it. Let it fail at startup rather than catching it.
+- `load_guardrail` / `build_guardrail` raise `GuardrailConfigError` for a missing file, bad YAML, an invalid route (see step 4), unknown guard type, invalid params, or a missing `OPENROUTER_API_KEY` when a network guard needs it. Let it fail at startup rather than catching it.
 
 ### FastAPI example
 

@@ -14,20 +14,20 @@ Run everything from the repo root with the shared Lab venv at `../.venv` (Python
 ../.venv/bin/ruff check . && ../.venv/bin/ruff format --check .        # ruff defaults, line length 88
 UV_PROJECT_ENVIRONMENT=../.venv uv sync --inexact                     # install pyproject.toml + uv.lock
 
-../.venv/bin/python main.py check "text" [--stage output --user-input "q"] [--config config.yaml]
+../.venv/bin/python main.py check "text" [--stage output --user-input "q"]
 ../.venv/bin/python main.py eval --dataset datasets/sample.jsonl [--isolate] [--concurrency 4] [--categories prompt_injection]
 ../.venv/bin/python main.py compare _workspace/runs/<A> _workspace/runs/<B>
 ../.venv/bin/python main.py fetch prompt_injections|toxic_chat           # writes datasets/public/<name>.jsonl
 ./scripts/sync_models.sh                                               # refresh ModelId in core/constants.py
 ```
 
-`main.py` loads `.env`. Guards of type `embedding` and `llm_judge` need `OPENROUTER_API_KEY` (optional `OPENROUTER_BASE_URL`) unless a client is passed to `load_guardrail`.
+`main.py` loads `.env` and builds the guardrail from the hardcoded `CONFIG` dict in `main.py` (there is no config file; file paths resolve against the repo root, and eval writes the dict into each run as `config.yaml`). Guards of type `embedding`, `decision_model` and `llm_judge` need `OPENROUTER_API_KEY` (optional `OPENROUTER_BASE_URL`) unless a client is passed in. `docs/guardrail-workflow.drawio` diagrams the default `CONFIG`; update it when the default route changes.
 
 ## Architecture
 
 `core/` is the production unit: projects copy this folder alone, often under another name such as `guardrail/`. So inside `core/` use relative imports only, never import `eval` or `main`, and keep its dependencies to `pydantic`, `pyyaml`, `httpx`. `core` reads `os.environ` directly and never loads `.env`. `eval/` and `main.py` use only the public API exported from `core/__init__.py`.
 
-Request flow: `load_guardrail(path)` (`core/pipeline.py`) parses YAML with `core/config.py` into `{Stage: [raw params]}`, builds each guard through the registry, and returns a `Guardrail`. Before anything is built, `core/config.py` validates each stage's route (every guard has `next`, which is `end` or another guard type in the same stage, no cycle, every guard reachable from the first, no `name` key) and raises one `GuardrailConfigError` listing every problem. `check_input` / `check_output` start at the stage's first guard and, after each guard passes, run the guard named by its `next`, sequentially. A `redact` result replaces the text passed to the next guard. The first `block` stops the pipeline. `decide()` in `core/types.py` merges results into a `Decision`.
+Request flow: `build_guardrail(config, base_dir)` (`core/pipeline.py`) turns a config mapping into `{Stage: [raw params]}` with `parse_config` in `core/config.py`, builds each guard through the registry, and returns a `Guardrail`; `load_guardrail(path)` reads a YAML file into that mapping and calls it with the file's directory. Before anything is built, `parse_config` validates each stage's route (every guard has `next`, which is `end` or another guard type in the same stage, no cycle, every guard reachable from the first, no `name` key) and raises one `GuardrailConfigError` listing every problem. `check_input` / `check_output` start at the stage's first guard and, after each guard passes, run the guard named by its `next`, sequentially. A `redact` result replaces the text passed to the next guard. The first `block` stops the pipeline. `decide()` in `core/types.py` merges results into a `Decision`.
 
 Guard contract (`core/registry.py`): a class decorated with `@register_guard("<yaml type>")`, with `Params` subclassing `CommonParams` (pydantic, `extra="forbid"`), `requires: frozenset` of `"chat"` and/or `"embedder"`, and `__init__(params, deps: GuardDeps)`. Guards are identified by `type`: `params.name` is a property equal to `type`, each type appears at most once per stage, and `end` is reserved (`register_guard("end")` raises). `decision_model` is an `llm_judge` subclass under its own type so a cheap screening judge and the main judge can share a stage. Built-in guards in `core/guards/` register themselves when `core/__init__.py` imports them. Files referenced from YAML resolve relative to the YAML's directory via `deps.read_text` / `deps.read_lines`. A non-empty `requires` marks a network guard, and four behaviours depend on it: the default 10 s timeout, auto-creating an `OpenRouterClient` for client kinds the caller did not pass, the `network_calls` metric, and which guards get a threshold sweep in eval.
 

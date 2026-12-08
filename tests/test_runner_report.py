@@ -5,6 +5,7 @@ import json
 from typing import ClassVar
 
 import pytest
+import yaml
 
 from core import Action, CommonParams, GuardContext, GuardDeps, GuardResult, register_guard
 from core import load_guardrail
@@ -100,9 +101,13 @@ def test_concurrency_limit_is_respected(tmp_path):
     assert WordGuard.peak == 3
 
 
+def _raw(config):
+    return yaml.safe_load(config.read_text(encoding="utf-8"))
+
+
 def _pipeline_run(config, run_dir):
     records = asyncio.run(run_pipeline(load_guardrail(config), SAMPLES, 2))
-    write_run(run_dir, pipeline_rows(records), summarize_pipeline(records, set()), config)
+    write_run(run_dir, pipeline_rows(records), summarize_pipeline(records, set()), _raw(config))
 
 
 def test_write_run_creates_four_files(config, tmp_path):
@@ -114,6 +119,7 @@ def test_write_run_creates_four_files(config, tmp_path):
         "summary.json",
         "summary.md",
     ]
+    assert yaml.safe_load((run_dir / "config.yaml").read_text(encoding="utf-8")) == _raw(config)
     first = json.loads((run_dir / "records.jsonl").read_text(encoding="utf-8").splitlines()[0])
     assert first["action"] == "block"
     assert first["results"][0]["guard"] == "test_word_a"
@@ -134,7 +140,7 @@ def test_isolate_rows_have_one_line_per_guard_and_sample(config, tmp_path):
     summary = summarize_isolate(runs, {"input/test_word_b"})
     assert "sweep" in summary["guards"]["input/test_word_b"]
     assert "sweep" not in summary["guards"]["input/test_word_a"]
-    write_run(tmp_path / "iso", rows, summary, config)
+    write_run(tmp_path / "iso", rows, summary, _raw(config))
     assert "Threshold sweep: input/test_word_b" in (tmp_path / "iso" / "summary.md").read_text(encoding="utf-8")
 
 
@@ -150,6 +156,6 @@ def test_compare_reports_metric_deltas(config, tmp_path):
 def test_compare_rejects_different_modes(config, tmp_path):
     _pipeline_run(config, tmp_path / "a")
     runs = asyncio.run(run_isolate(load_guardrail(config), SAMPLES, 2))
-    write_run(tmp_path / "b", isolate_rows(runs), summarize_isolate(runs, set()), config)
+    write_run(tmp_path / "b", isolate_rows(runs), summarize_isolate(runs, set()), _raw(config))
     with pytest.raises(ReportError, match="cannot compare"):
         compare(tmp_path / "a", tmp_path / "b")

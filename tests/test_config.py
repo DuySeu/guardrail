@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 import asyncio
-from pathlib import Path
 
 import pytest
 
-from core import Action, GuardrailConfigError, Stage, load_guardrail
+from core import Action, GuardrailConfigError, build_guardrail, load_guardrail
 from tests.fakes import FakeChatClient, FakeEmbedder
 
 JUDGE = "  - {type: llm_judge, model: m, categories: [x], threshold: 0.5, next: end}\n"
@@ -180,20 +179,6 @@ def test_accepts_valid_route(tmp_path):
     assert asyncio.run(guardrail.check_input("x")).action is Action.BLOCK
 
 
-def test_repo_config_loads():
-    path = Path(__file__).parent.parent / "config.yaml"
-    guardrail = load_guardrail(path, chat_client=FakeChatClient([]), embedder=FakeEmbedder({}))
-    assert [g.name for g in guardrail.guards(Stage.INPUT)] == [
-        "max_length",
-        "regex",
-        "keyword",
-        "embedding",
-        "decision_model",
-        "llm_judge",
-    ]
-    assert [g.name for g in guardrail.guards(Stage.OUTPUT)] == ["regex"]
-
-
 def test_rejects_list_next(tmp_path):
     body = "input:\n  - {type: max_length, limit: 3, next: [end]}\n"
     assert "input/max_length: next must be a guard type or 'end'" in _route_error(tmp_path, body)
@@ -202,3 +187,15 @@ def test_rejects_list_next(tmp_path):
 def test_end_is_case_sensitive(tmp_path):
     body = "input:\n  - {type: max_length, limit: 3, next: End}\n"
     assert "next 'End' is not a guard in this stage" in _route_error(tmp_path, body)
+
+
+def test_build_guardrail_from_dict_resolves_paths_from_base_dir(tmp_path):
+    (tmp_path / "deny.txt").write_text("cấm\n", encoding="utf-8")
+    config = {"input": [{"type": "keyword", "file": "deny.txt", "next": "end"}]}
+    guardrail = build_guardrail(config, tmp_path)
+    assert asyncio.run(guardrail.check_input("từ cấm")).action is Action.BLOCK
+
+
+def test_build_guardrail_validates_routes(tmp_path):
+    with pytest.raises(GuardrailConfigError, match="missing 'next'"):
+        build_guardrail({"input": [{"type": "max_length", "limit": 3}]}, tmp_path)

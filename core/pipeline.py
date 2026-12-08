@@ -7,8 +7,9 @@ import time
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
-from .config import load_config
+from .config import parse_config, read_config
 from .providers import ChatClient, Embedder, OpenRouterClient, openrouter_from_env
 from .registry import Guard, GuardDeps, build_guard, guard_class
 from .types import Action, Decision, GuardContext, GuardResult, Stage, decide
@@ -27,7 +28,7 @@ class Guardrail:
     ) -> None:
         self._guards = {stage: tuple(guards.get(stage, ())) for stage in Stage}
         self._owned_clients = tuple(owned_clients)
-        # load_config validates YAML routes; guards passed in code get a cycle check here
+        # parse_config validates config routes; guards passed in code get a cycle check here
         for stage, stage_guards in self._guards.items():
             seen: set[int] = set()
             index = 0 if stage_guards else None
@@ -81,14 +82,25 @@ class Guardrail:
         return decide(current, results)
 
 
-# Load a guardrail from YAML; clients not passed in default to OpenRouter from the environment
+# Load a guardrail from a YAML file; referenced files resolve next to it
 def load_guardrail(
     path: str | Path,
     chat_client: ChatClient | None = None,
     embedder: Embedder | None = None,
 ) -> Guardrail:
     path = Path(path)
-    stages = load_config(path)
+    return build_guardrail(read_config(path), path.parent, chat_client, embedder)
+
+
+# Build a guardrail from a config mapping (same shape as the YAML); clients not passed in
+# default to OpenRouter from the environment, referenced files resolve against base_dir
+def build_guardrail(
+    config: Mapping[str, Any],
+    base_dir: str | Path,
+    chat_client: ChatClient | None = None,
+    embedder: Embedder | None = None,
+) -> Guardrail:
+    stages = parse_config(config)
 
     # Create an OpenRouter client only for the client kinds a guard needs and the caller omitted
     needed = set().union(*(guard_class(e["type"]).requires for es in stages.values() for e in es))
@@ -100,7 +112,7 @@ def load_guardrail(
         chat_client = chat_client or owned[0]
         embedder = embedder or owned[0]
 
-    deps = GuardDeps(base_dir=path.parent, chat_client=chat_client, embedder=embedder)
+    deps = GuardDeps(base_dir=Path(base_dir), chat_client=chat_client, embedder=embedder)
     guards = {
         stage: [build_guard(e["type"], e, deps) for e in entries] for stage, entries in stages.items()
     }
