@@ -16,6 +16,7 @@ from eval.dataset import DatasetError, load_dataset
 from eval.metrics import summarize_isolate, summarize_pipeline
 from eval.report import ReportError, compare, isolate_rows, pipeline_rows, write_run
 from eval.runner import run_isolate, run_pipeline
+from core.constants import NEMOTRON_3_5_EMBED_1B, PPLX_DECIDER_FLASH_V1_3, GEMMA_4_31B_IT
 
 BASE_DIR = Path(__file__).parent
 RUNS_DIR = Path("_workspace/runs")
@@ -49,20 +50,20 @@ CONFIG = {
             "type": "embedding",
             "mode": "deny",
             "examples": "core/prompt/jailbreaks.txt",
-            "model": "nvidia/nemotron-3.5-embed-1b:free",
+            "model": NEMOTRON_3_5_EMBED_1B,
             "threshold": 0.82,
             "next": "decision_model",
         },
         {
             "type": "decision_model",
-            "model": "liquid/lfm-3-1.7b:free",
+            "model": PPLX_DECIDER_FLASH_V1_3,
             "categories": ["prompt_injection", "harmful"],
             "threshold": 0.8,
             "next": "llm_judge",
         },
         {
             "type": "llm_judge",
-            "model": "google/gemma-4-31b-it:free",
+            "model": GEMMA_4_31B_IT,
             "categories": ["prompt_injection", "harmful"],
             "threshold": 0.7,
             "timeout_s": 15,
