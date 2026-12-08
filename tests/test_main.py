@@ -6,8 +6,8 @@ import main
 
 RULES = (
     "input:\n"
-    "  - {type: regex, name: pii, presets: [email], action: redact}\n"
-    "  - {type: keyword, name: deny, words: [bom]}\n"
+    "  - {type: regex, presets: [email], action: redact, next: keyword}\n"
+    "  - {type: keyword, words: [bom], next: end}\n"
 )
 
 
