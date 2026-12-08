@@ -56,15 +56,21 @@ class Guardrail:
         for client in self._owned_clients:
             await client.aclose()
 
+    # Run from the first guard along each passing guard's next until a block or the end
     async def _run(self, text: str, context: GuardContext) -> Decision:
+        guards = self._guards[context.stage]
+        by_name = {g.name: g for g in guards}
         results: list[GuardResult] = []
         current = text
-        for guard in self._guards[context.stage]:
+        guard = guards[0] if guards else None
+        while guard is not None:
             result = await _run_guard(guard, current, context)
             results.append(result)
             current = result.text
             if result.action is Action.BLOCK:
                 break
+            # A next outside this guardrail (only() keeps one guard) ends the stage like END
+            guard = by_name.get(guard.params.next)
         return decide(current, results)
 
 

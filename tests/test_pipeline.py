@@ -146,3 +146,35 @@ def test_warmup_embeds_examples_before_first_check(tmp_path):
     assert embedder.calls == 1
     assert _check(guardrail, "ok").action is Action.ALLOW
     assert embedder.calls == 2
+
+
+def test_next_skips_guards(tmp_path):
+    lines = (
+        "  - {type: test_a, next: test_c}\n"
+        "  - {type: test_b, next: end}\n"
+        "  - {type: test_c, next: test_b}\n"
+    )
+    decision = _check(_routed(tmp_path, lines))
+    assert [r.guard for r in decision.results] == ["test_a", "test_c", "test_b"]
+
+
+def test_end_stops_stage(tmp_path):
+    decision = _check(_routed(tmp_path, "  - {type: test_a, next: end}\n"))
+    assert [r.guard for r in decision.results] == ["test_a"]
+    assert decision.action is Action.ALLOW
+
+
+def test_error_with_on_error_allow_follows_next(tmp_path):
+    lines = (
+        "  - {type: test_a, mode: raise, on_error: allow, next: test_c}\n"
+        "  - {type: test_b, mode: redact, next: end}\n"
+        "  - {type: test_c, mode: redact, next: test_b}\n"
+    )
+    assert _check(_routed(tmp_path, lines)).text == "t>test_c>test_b"
+
+
+def test_only_ignores_next(tmp_path):
+    lines = "  - {type: test_a, next: test_b}\n  - {type: test_b, mode: block, next: end}\n"
+    decision = _check(_routed(tmp_path, lines).only("input", "test_a"))
+    assert [r.guard for r in decision.results] == ["test_a"]
+    assert decision.action is Action.ALLOW
