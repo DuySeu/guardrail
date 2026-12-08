@@ -10,6 +10,9 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from .providers import ChatClient, Embedder
 from .types import GuardContext, GuardrailConfigError, GuardResult
 
+# Reserved `next` value that ends a stage; no guard type may use it
+END = "end"
+
 _REGISTRY: dict[str, type[Guard]] = {}
 
 
@@ -36,10 +39,15 @@ class CommonParams(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     type: str
-    name: str = ""
+    next: str | None = None
     category: str | None = None
     timeout_s: float | None = Field(default=None, gt=0)
     on_error: Literal["block", "allow"] = "block"
+
+    # Guards are identified by their type, unique within a stage
+    @property
+    def name(self) -> str:
+        return self.type
 
 
 class Guard(Protocol):
@@ -55,6 +63,9 @@ class Guard(Protocol):
 
 # Register a guard class under the YAML `type` name
 def register_guard(type_name: str) -> Callable[[type[Guard]], type[Guard]]:
+    if type_name == END:
+        raise ValueError(f"'{END}' is reserved for next and cannot be a guard type")
+
     def decorator(cls: type[Guard]) -> type[Guard]:
         _REGISTRY[type_name] = cls
         return cls
@@ -72,9 +83,8 @@ def guard_class(type_name: str) -> type[Guard]:
 # Validate raw YAML params and build the guard
 def build_guard(type_name: str, raw_params: Mapping[str, Any], deps: GuardDeps) -> Guard:
     cls = guard_class(type_name)
-    label = raw_params.get("name") or type_name
     try:
-        params = cls.Params.model_validate({**raw_params, "type": type_name, "name": label})
+        params = cls.Params.model_validate({**raw_params, "type": type_name})
     except ValidationError as exc:
-        raise GuardrailConfigError(f"guard '{label}': {exc}") from exc
+        raise GuardrailConfigError(f"guard '{type_name}': {exc}") from exc
     return cls(params, deps)
