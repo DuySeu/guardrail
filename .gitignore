@@ -4,6 +4,8 @@ __pycache__/
 .venv
 .mypy_cache/
 .pytest_cache/
+.ruff_cache/
+.superpowers/
 
 .agents
 skills-lock.json

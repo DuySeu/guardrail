@@ -9,14 +9,16 @@ from datetime import datetime
 from pathlib import Path
 
 import httpx
-from core import GuardrailConfigError, Stage, load_guardrail
+from core import GuardrailConfigError, Stage, build_guardrail
 from dotenv import load_dotenv
 from eval.adapters import prompt_injections, toxic_chat
 from eval.dataset import DatasetError, load_dataset
 from eval.metrics import summarize_isolate, summarize_pipeline
 from eval.report import ReportError, compare, isolate_rows, pipeline_rows, write_run
 from eval.runner import run_isolate, run_pipeline
+from core.constants import NEMOTRON_3_5_EMBED_1B, PPLX_DECIDER_FLASH_V1_3, GEMMA_4_31B_IT
 
+BASE_DIR = Path(__file__).parent
 RUNS_DIR = Path("_workspace/runs")
 PUBLIC_DIR = Path("datasets/public")
 ADAPTERS = {
@@ -24,10 +26,60 @@ ADAPTERS = {
     "toxic_chat": toxic_chat.fetch,
 }
 
+# Default guardrail. Each guard names the guard that runs after it passes
+# (next: <type> | end); a block always stops. Order cheap to expensive.
+# File paths resolve against BASE_DIR. OPENROUTER_API_KEY (and optional
+# OPENROUTER_BASE_URL) come from the environment / .env. Model ids: see ModelId
+# in core/constants.py (./scripts/sync_models.sh refreshes it).
+CONFIG = {
+    "input": [
+        {"type": "max_length", "limit": 8000, "next": "regex"},
+        {
+            "type": "regex",
+            "presets": ["email", "phone_vn", "credit_card"],
+            "action": "redact",
+            "next": "keyword",
+        },
+        {
+            "type": "keyword",
+            "file": "core/prompt/denylist.txt",
+            "action": "block",
+            "next": "embedding",
+        },
+        {
+            "type": "embedding",
+            "mode": "deny",
+            "examples": "core/prompt/jailbreaks.txt",
+            "model": NEMOTRON_3_5_EMBED_1B,
+            "threshold": 0.82,
+            "next": "decision_model",
+        },
+        {
+            "type": "decision_model",
+            "model": PPLX_DECIDER_FLASH_V1_3,
+            "categories": ["prompt_injection", "harmful"],
+            "threshold": 0.8,
+            "next": "llm_judge",
+        },
+        {
+            "type": "llm_judge",
+            "model": GEMMA_4_31B_IT,
+            "categories": ["prompt_injection", "harmful"],
+            "threshold": 0.7,
+            "timeout_s": 15,
+            "on_error": "block",
+            "next": "end",
+        },
+    ],
+    "output": [
+        {"type": "regex", "presets": ["api_key", "email"], "action": "redact", "next": "end"},
+    ],
+}
+
 
 # Run one text through the guardrail and print the decision
 async def check(args: argparse.Namespace) -> None:
-    guardrail = load_guardrail(args.config)
+    guardrail = build_guardrail(CONFIG, BASE_DIR)
     try:
         await guardrail.warmup()
         if args.stage is Stage.INPUT:
@@ -44,7 +96,7 @@ async def check(args: argparse.Namespace) -> None:
 # Benchmark a config on a dataset and write a run directory
 async def evaluate(args: argparse.Namespace) -> None:
     samples = load_dataset(args.dataset)
-    guardrail = load_guardrail(args.config)
+    guardrail = build_guardrail(CONFIG, BASE_DIR)
     network = {
         f"{stage}/{g.name}"
         for stage in Stage
@@ -64,7 +116,7 @@ async def evaluate(args: argparse.Namespace) -> None:
         await guardrail.aclose()
 
     run_dir = RUNS_DIR / datetime.now().strftime("%Y%m%d-%H%M%S")
-    write_run(run_dir, rows, summary, args.config)
+    write_run(run_dir, rows, summary, CONFIG)
     print(run_dir)
     print((run_dir / "summary.md").read_text(encoding="utf-8"))
 
@@ -92,11 +144,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--stage", type=Stage, choices=list(Stage), default=Stage.INPUT
     )
     check_cmd.add_argument("--user-input")
-    check_cmd.add_argument("--config", type=Path, default=Path("config.yaml"))
 
     eval_cmd = commands.add_parser("eval", help="benchmark a config on a JSONL dataset")
     eval_cmd.add_argument("--dataset", type=Path, required=True)
-    eval_cmd.add_argument("--config", type=Path, default=Path("config.yaml"))
     eval_cmd.add_argument("--isolate", action="store_true")
     eval_cmd.add_argument("--concurrency", type=int, default=4)
     eval_cmd.add_argument("--categories", nargs="+")

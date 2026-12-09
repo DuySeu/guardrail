@@ -63,42 +63,54 @@ Python 3.12 or newer is required (`StrEnum`, PEP 604 types).
 
 ## Step 4: write the config
 
-Start from the example below (this repo's `config.yaml`, with file paths changed for the target layout) and keep only the guards the target project needs. Order guards cheap to expensive: rule guards first, network guards (`embedding`, `llm_judge`) last, so a cheap block avoids a paid call.
+Start from the example below (the same guards as `CONFIG` in this repo's `main.py`, with file paths changed for the target layout) and keep only the guards the target project needs. Order guards cheap to expensive: rule guards first, network guards (`embedding`, `decision_model`, `llm_judge`) last, so a cheap block avoids a paid call.
 
-File paths in the YAML (`file`, `examples`, `prompt`) resolve relative to the directory of the YAML file, not the working directory. With the layout from step 1 and the config at the project root:
+File paths in the YAML (`file`, `examples`, `prompt`) resolve relative to the directory of the YAML file, not the working directory. To keep the config in code instead, pass the same structure as a dict to `build_guardrail(config, base_dir, chat_client=..., embedder=...)`; paths then resolve against `base_dir`. With the layout from step 1 and the config at the project root:
 
 ```yaml
 input:
   - type: max_length
     limit: 8000
+    next: regex
   - type: regex
-    name: pii
     presets: [email, phone_vn, credit_card]
     action: redact
+    next: keyword
   - type: keyword
-    name: denylist
     file: guardrail/prompt/denylist.txt
     action: block
+    next: embedding
   - type: embedding
-    name: known_jailbreaks
     mode: deny
     examples: guardrail/prompt/jailbreaks.txt
     model: nvidia/nemotron-3.5-embed-1b:free
     threshold: 0.82
+    next: decision_model
+  - type: decision_model
+    model: liquid/lfm-3-1.7b:free
+    categories: [prompt_injection, harmful]
+    threshold: 0.8
+    next: llm_judge
   - type: llm_judge
-    name: injection
     model: google/gemma-4-31b-it:free
     categories: [prompt_injection, harmful]
     threshold: 0.7
     timeout_s: 15
     on_error: block
+    next: end
 
 output:
   - type: regex
-    name: secrets
     presets: [api_key, email]
     action: redact
+    next: end
 ```
+
+### Routing with `next`
+
+Every guard must have `next`: the `type` of the guard to run after this one passes (`allow` or `redact`), or `end` to finish the stage. A `block` always stops the stage. Each stage starts at its first guard, and guards always run one at a time, never in parallel. Guards are identified by `type`, so each type appears at most once per stage, and there is no `name` key.
+
+`load_guardrail` validates the routes before building anything and raises one `GuardrailConfigError` that lists every problem at once: a missing `next`, a `next` that is not a guard type in the same stage, a duplicate type, a cycle, a guard unreachable from the first guard, or a `name` key.
 
 If the config lives inside the copied folder instead, the paths become `prompt/denylist.txt` and `prompt/jailbreaks.txt`.
 
@@ -106,7 +118,7 @@ If the config lives inside the copied folder instead, the paths become `prompt/d
 
 ### Guard types
 
-Every guard accepts these common keys: `type` (required), `name` (defaults to `type`, unique per stage), `category`, `timeout_s`, `on_error` (`block` or `allow`, default `block`). Unknown keys are a config error.
+Every guard accepts these common keys: `type` (required, unique per stage), `next` (required, see above), `category` (defaults to the type), `timeout_s`, `on_error` (`block` or `allow`, default `block`). Unknown keys are a config error.
 
 | type | Extra keys | Network | Score |
 | --- | --- | --- | --- |
@@ -115,14 +127,15 @@ Every guard accepts these common keys: `type` (required), `name` (defaults to `t
 | `keyword` | `words` (list), `file` (one word per line), `case_sensitive` (default false), `action` (`block` or `redact`), `replacement` | no | 1.0 on match, else 0.0 |
 | `embedding` | `mode` (`deny`: block if close to an example, `allow`: block if far from all examples), `examples` (file), `model`, `threshold` (0..1) | embedder | similarity (deny) or 1 - similarity (allow) |
 | `llm_judge` | `model`, `categories` (list, at least one), `threshold` (0..1), `prompt` (optional file overriding the system prompt; must contain `{categories}` and `{output_note}`) | chat | judge's 0..1 score |
+| `decision_model` | same keys as `llm_judge`; use a small, cheap model as a screening step before `llm_judge` | chat | judge's 0..1 score |
 
-Redact without `replacement` writes `[LABEL]`, where the label is the preset or pattern name (regex) or the guard name (keyword).
+Redact without `replacement` writes `[LABEL]`, where the label is the preset or pattern name (regex) or `KEYWORD` (keyword).
 
 Network guards default to a 10 s timeout. When any guard raises or times out, its result takes the action from `on_error` with `score=None`. The default `block` fails closed: if the provider is down, every request through that guard is blocked. Set `on_error: allow` only where the user accepts failing open.
 
 ## Step 5: provide model access
 
-`embedding` and `llm_judge` need a client. Two options:
+`embedding`, `decision_model` and `llm_judge` need a client. Two options:
 
 - Default: set `OPENROUTER_API_KEY` (and optionally `OPENROUTER_BASE_URL`), or the names you chose in step 2, in the process environment. The module reads `os.environ` directly and never loads `.env`; if the target project uses a `.env` file, it must load it before `load_guardrail` is called. Never write the key into the config or code.
 - Reuse the project's own LLM client: pass objects matching these protocols to `load_guardrail(path, chat_client=..., embedder=...)`. A client passed in is never closed by the guardrail.
@@ -162,16 +175,16 @@ async def answer(user_text: str) -> str:
 await guardrail.aclose()
 ```
 
-`Decision` fields: `action` (`Action.ALLOW`, `REDACT`, `BLOCK`), `text` (the text after redactions; send this onward, never the original), `blocked_by` (guard name or `None`), `results` (one `GuardResult` per guard that ran, with `guard`, `action`, `score`, `category`, `reason`, `latency_ms`, `error`).
+`Decision` fields: `action` (`Action.ALLOW`, `REDACT`, `BLOCK`), `text` (the text after redactions; send this onward, never the original), `blocked_by` (guard type or `None`), `results` (one `GuardResult` per guard that ran, with `guard`, `action`, `score`, `category`, `reason`, `latency_ms`, `error`).
 
 Integration rules:
 
 - Always forward `decision.text`, not the original string, or redaction has no effect.
-- Pass `user_input` to `check_output` so the `llm_judge` guard sees the question as context.
+- Pass `user_input` to `check_output` so the `decision_model` and `llm_judge` guards see the question as context.
 - `check_output` checks a complete string. For a streamed reply, buffer the full reply before checking it, or accept that only input is guarded for that path.
 - Show the user a generic refusal on block. Log `blocked_by` and `results[].reason` for operators, but do not log the checked text if it may hold personal data.
 - In a sync codebase, call through the project's existing event loop or `asyncio.run(...)`; do not create a new `Guardrail` per call.
-- `load_guardrail` raises `GuardrailConfigError` for a missing file, bad YAML, unknown guard type, invalid params, or a missing `OPENROUTER_API_KEY` when a network guard needs it. Let it fail at startup rather than catching it.
+- `load_guardrail` / `build_guardrail` raise `GuardrailConfigError` for a missing file, bad YAML, an invalid route (see step 4), unknown guard type, invalid params, or a missing `OPENROUTER_API_KEY` when a network guard needs it. Let it fail at startup rather than catching it.
 
 ### FastAPI example
 

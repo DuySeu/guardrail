@@ -82,9 +82,9 @@ def test_empty_text_is_allowed():
     assert _check("keyword", {"words": ["x"]}, "").action is Action.ALLOW
 
 
-def test_category_defaults_to_guard_name():
-    result = _check("regex", {"name": "pii", "presets": ["email"]}, "a@b.co")
-    assert result.category == "pii"
+def test_category_defaults_to_guard_type():
+    result = _check("regex", {"presets": ["email"]}, "a@b.co")
+    assert result.category == "regex"
 
 
 def test_invalid_regex_raises_config_error():

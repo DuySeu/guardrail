@@ -45,8 +45,7 @@ def test_build_guard_raises_for_unknown_param():
 
 
 def test_registered_guard_is_built_with_params_and_deps():
-    guard = build_guard("test_echo", {"word": "x", "name": "echo1"}, DEPS)
-    assert guard.name == "echo1"
+    guard = build_guard("test_echo", {"word": "x"}, DEPS)
     assert guard.params.word == "x"
     assert guard.deps is DEPS
 
@@ -54,3 +53,17 @@ def test_registered_guard_is_built_with_params_and_deps():
 def test_name_defaults_to_type():
     guard = build_guard("test_echo", {"word": "x"}, DEPS)
     assert guard.name == "test_echo"
+
+
+def test_rejects_name_param():
+    with pytest.raises(GuardrailConfigError):
+        build_guard("test_echo", {"word": "x", "name": "e"}, DEPS)
+
+
+def test_next_is_kept_on_params():
+    assert build_guard("test_echo", {"word": "x", "next": "end"}, DEPS).params.next == "end"
+
+
+def test_cannot_register_end():
+    with pytest.raises(ValueError):
+        register_guard("end")(EchoGuard)

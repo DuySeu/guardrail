@@ -91,3 +91,9 @@ class LlmJudgeGuard:
             raise JudgeResponseError(f"category '{verdict.category}' not in configured categories")
         return verdict
 
+
+
+# Cheap screening judge; same behavior as llm_judge, separate type so both can share a stage
+@register_guard("decision_model")
+class DecisionModelGuard(LlmJudgeGuard):
+    pass

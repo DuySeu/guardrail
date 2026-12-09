@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import json
-import shutil
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
+
+import yaml
 
 from eval.metrics import Record
 
@@ -46,9 +47,9 @@ def isolate_rows(records_by_guard: Mapping[str, Sequence[Record]]) -> list[dict[
     ]
 
 
-# Write records, summaries and the config copy into a new run directory
+# Write records, summaries and the config used into a new run directory
 def write_run(
-    run_dir: Path, rows: Sequence[Mapping[str, Any]], summary: Mapping[str, Any], config: Path
+    run_dir: Path, rows: Sequence[Mapping[str, Any]], summary: Mapping[str, Any], config: Mapping[str, Any]
 ) -> None:
     try:
         run_dir.mkdir(parents=True)
@@ -61,7 +62,9 @@ def write_run(
         json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
     )
     (run_dir / "summary.md").write_text(render_summary(summary), encoding="utf-8")
-    shutil.copyfile(config, run_dir / "config.yaml")
+    (run_dir / "config.yaml").write_text(
+        yaml.safe_dump(dict(config), allow_unicode=True, sort_keys=False), encoding="utf-8"
+    )
 
 
 # Markdown tables for a summary
