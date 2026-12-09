@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Configurable LLM guardrail (input and output checks: allow, redact, block) plus a benchmark harness that measures its accuracy. Design and implementation plan: `docs/2026-11-12-guardrail-module-design.md` and `docs/2026-11-12-guardrail-module-plan.md`.
+Configurable LLM guardrail (input and output checks: allow, redact, block) plus a benchmark harness that measures its accuracy. Integration guide for other projects: `INTEGRATE.md`.
 
 ## Commands
 

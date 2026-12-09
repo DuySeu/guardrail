@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from typing import Any
 
 from core import Action, Decision, GuardResult
-
 from eval.dataset import Sample
 
 THRESHOLDS = tuple(round(0.05 * i, 2) for i in range(1, 20))
