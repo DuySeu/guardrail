@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from .guards import embedding, llm_judge, rule  # noqa: F401  registers the built-in guards
+from .logger import log_context, setup_logging
 from .pipeline import Guardrail, build_guardrail, load_guardrail
 from .providers import ChatClient, Embedder, ProviderError
 from .registry import CommonParams, Guard, GuardDeps, register_guard
@@ -29,5 +30,7 @@ __all__ = [
     "Stage",
     "build_guardrail",
     "load_guardrail",
+    "log_context",
     "register_guard",
+    "setup_logging",
 ]

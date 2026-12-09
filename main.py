@@ -9,14 +9,9 @@ from datetime import datetime
 from pathlib import Path
 
 import httpx
+from core import GuardrailConfigError, Stage, build_guardrail, setup_logging
+from core.constants import ModelId
 from dotenv import load_dotenv
-
-from core import GuardrailConfigError, Stage, build_guardrail
-from core.constants import (
-    GEMMA_4_31B_IT,
-    NEMOTRON_3_5_EMBED_1B,
-    PPLX_DECIDER_FLASH_V1_3,
-)
 from eval.adapters import prompt_injections, toxic_chat
 from eval.dataset import DatasetError, load_dataset
 from eval.metrics import summarize_isolate, summarize_pipeline
@@ -55,20 +50,20 @@ CONFIG = {
             "type": "embedding",
             "mode": "deny",
             "examples": "core/prompt/jailbreaks.txt",
-            "model": NEMOTRON_3_5_EMBED_1B,
+            "model": ModelId.NEMOTRON_3_5_EMBED_1B.value,
             "threshold": 0.82,
             "next": "decision_model",
         },
         {
             "type": "decision_model",
-            "model": PPLX_DECIDER_FLASH_V1_3,
+            "model": ModelId.PPLX_DECIDER_FLASH_V1_3.value,
             "categories": ["prompt_injection", "harmful"],
             "threshold": 0.8,
             "next": "llm_judge",
         },
         {
             "type": "llm_judge",
-            "model": GEMMA_4_31B_IT,
+            "model": ModelId.GEMMA_4_31B_IT.value,
             "categories": ["prompt_injection", "harmful"],
             "threshold": 0.7,
             "timeout_s": 15,
@@ -77,7 +72,12 @@ CONFIG = {
         },
     ],
     "output": [
-        {"type": "regex", "presets": ["api_key", "email"], "action": "redact", "next": "end"},
+        {
+            "type": "regex",
+            "presets": ["api_key", "email"],
+            "action": "redact",
+            "next": "end",
+        },
     ],
 }
 
@@ -167,6 +167,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     load_dotenv()
+    setup_logging()
     args = build_parser().parse_args(argv)
     try:
         if args.command == "check":

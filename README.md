@@ -77,9 +77,12 @@ Repo dùng chung venv `../.venv` với các repo Lab khác, nên đừng tạo `
 API là async. Dựng guardrail **một lần** lúc khởi động, vì nó đọc file, compile regex và giữ HTTP pool.
 
 ```python
-from guardrail import Action, load_guardrail   # core/ đã được chép thành guardrail/
+from pathlib import Path
 
-guardrail = load_guardrail("guardrail.yaml")
+from guardrail import Action, build_guardrail   # core/ đã được chép thành guardrail/
+
+CONFIG = {...}                                   # dict cấu hình, xem mục Cấu hình
+guardrail = build_guardrail(CONFIG, Path(__file__).parent)
 await guardrail.warmup()
 
 checked = await guardrail.check_input(user_text)
@@ -95,29 +98,39 @@ Hướng dẫn tích hợp đầy đủ vào dự án khác (chép thư mục, t
 
 ## Cấu hình
 
+Cấu hình là dict Python `CONFIG` viết thẳng trong [main.py](main.py), không có file YAML riêng. Muốn đổi luồng guard, ngưỡng hay model thì sửa dict này rồi chạy lại lệnh. Model id lấy từ hằng số trong [core/constants.py](core/constants.py).
+
 Mỗi chặng là một danh sách guard. Guard đầu tiên chạy trước; khi pass, guard có `type` bằng `next` chạy tiếp; `end` kết thúc chặng. Nên xếp guard từ rẻ đến đắt để một lần block sớm tránh được lệnh gọi model tốn tiền.
 
-```yaml
-input:
-  - type: regex
-    presets: [email, phone_vn, credit_card]
-    action: redact
-    next: keyword
-  - type: keyword
-    file: prompt/denylist.txt
-    action: block
-    next: llm_judge
-  - type: llm_judge
-    model: google/gemma-4-31b-it:free
-    categories: [prompt_injection, harmful]
-    threshold: 0.7
-    next: end
+```python
+CONFIG = {
+    "input": [
+        {
+            "type": "regex",
+            "presets": ["email", "phone_vn", "credit_card"],
+            "action": "redact",
+            "next": "keyword",
+        },
+        {
+            "type": "keyword",
+            "file": "core/prompt/denylist.txt",
+            "action": "block",
+            "next": "llm_judge",
+        },
+        {
+            "type": "llm_judge",
+            "model": GEMMA_4_31B_IT,
+            "categories": ["prompt_injection", "harmful"],
+            "threshold": 0.7,
+            "next": "end",
+        },
+    ],
+    "output": [
+        {"type": "regex", "presets": ["api_key", "email"], "action": "redact", "next": "end"},
+    ],
+}
 
-output:
-  - type: regex
-    presets: [api_key, email]
-    action: redact
-    next: end
+guardrail = build_guardrail(CONFIG, BASE_DIR)
 ```
 
 | type | Tham số chính | Gọi mạng |
@@ -129,7 +142,9 @@ output:
 | `decision_model` | như `llm_judge`; dùng model nhỏ để sàng lọc trước | chat |
 | `llm_judge` | `model`, `categories`, `threshold`, `prompt` | chat |
 
-Mọi guard đều nhận thêm `next` (bắt buộc), `category`, `timeout_s` (guard mạng mặc định 10 s) và `on_error`. Đường dẫn file trong YAML tính tương đối theo thư mục chứa file YAML. Danh sách model id tham khảo nằm ở `ModelId` trong [core/constants.py](core/constants.py), cập nhật bằng `./scripts/sync_models.sh`.
+Mọi guard đều nhận thêm `next` (bắt buộc), `category`, `timeout_s` (guard mạng mặc định 10 s) và `on_error`. Đường dẫn file (`file`, `examples`, `prompt`) tính tương đối theo `base_dir` truyền vào `build_guardrail`; trong `main.py` đó là thư mục gốc của repo. Danh sách model id tham khảo nằm ở `ModelId` trong [core/constants.py](core/constants.py), cập nhật bằng `./scripts/sync_models.sh`.
+
+`core` vẫn giữ `load_guardrail(path)` nếu muốn đọc cấu hình từ file YAML; cấu trúc giống hệt dict ở trên.
 
 > `core/prompt/denylist.txt` và `core/prompt/jailbreaks.txt` chỉ là mẫu nhỏ. Hãy thay bằng danh sách cho miền nghiệp vụ của bạn.
 
@@ -156,7 +171,7 @@ Mỗi dòng của dataset là một mẫu JSONL có nhãn:
 ../.venv/bin/python main.py fetch toxic_chat
 ```
 
-Mỗi lần chạy tạo một thư mục mới `_workspace/runs/<timestamp>/` gồm `records.jsonl`, `summary.json`, `summary.md` và `config.yaml`. Báo cáo có precision, recall, F1, FPR, độ chính xác theo action, tỉ lệ rò rỉ khi redact, số lệnh gọi mạng và độ trễ p50/p95, chia theo category và theo guard đã block.
+Mỗi lần chạy tạo một thư mục mới `_workspace/runs/<timestamp>/` gồm `records.jsonl`, `summary.json`, `summary.md` và `config.yaml` (bản sao của `CONFIG` lúc chạy, để biết run đó dùng cấu hình nào). Báo cáo có precision, recall, F1, FPR, độ chính xác theo action, tỉ lệ rò rỉ khi redact, số lệnh gọi mạng và độ trễ p50/p95, chia theo category và theo guard đã block.
 
 Chế độ `--isolate` tồn tại vì khi chạy pipeline, guard đầu tiên block sẽ dừng chuỗi, nên không đo được độ chính xác của các guard phía sau.
 
@@ -165,9 +180,9 @@ Chế độ `--isolate` tồn tại vì khi chạy pipeline, guard đầu tiên 
 ## Cấu trúc repo
 
 ```text
-core/       module production: pipeline, registry, guard, provider OpenRouter
+core/       module production: pipeline, registry, guard, provider OpenRouter, logger
 eval/       dataset, runner, metrics, report, adapter dataset công khai
-main.py     CLI: check, eval, compare, fetch
+main.py     CLI (check, eval, compare, fetch) và dict CONFIG mặc định
 datasets/   sample.jsonl (bộ mẫu gán nhãn tay)
 docs/       sơ đồ luồng mặc định (drawio)
 tests/      pytest, không gọi mạng

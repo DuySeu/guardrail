@@ -4,7 +4,7 @@ Instructions for an AI agent (or a developer) adding this guardrail to another L
 
 ## What the module does
 
-It checks text on two stages: `input` (the user's message, before it reaches the LLM) and `output` (the LLM's reply, before it reaches the user). Each stage runs a list of guards from a YAML config, in order. Every guard returns `allow`, `redact` (text is rewritten, e.g. PII masked) or `block`. A redacted text is what the next guard sees. The first `block` stops the stage. The merged result is a `Decision`.
+It checks text on two stages: `input` (the user's message, before it reaches the LLM) and `output` (the LLM's reply, before it reaches the user). Each stage runs a list of guards from a config dict written in Python, in order. Every guard returns `allow`, `redact` (text is rewritten, e.g. PII masked) or `block`. A redacted text is what the next guard sees. The first `block` stops the stage. The merged result is a `Decision`.
 
 ## Step 1: copy the folder
 
@@ -19,13 +19,13 @@ target_project/
       denylist.txt
       jailbreaks.txt
     ...
-  guardrail.yaml        <- the config, see step 4
+  guardrail_config.py   <- the CONFIG dict and the built guardrail, see step 4
 ```
 
 Rules for the copied folder:
 
-- Edit files inside it only as step 2 allows. Everything else is configured through YAML, passed in as clients, or added as new guards from outside (step 7).
-- It uses relative imports only, so the folder name does not matter. Import from the package root: `from guardrail import load_guardrail, Action`. Do not import from submodules such as `guardrail.pipeline`; only names in `guardrail/__init__.py`'s `__all__` are public.
+- Edit files inside it only as step 2 allows. Everything else is configured through the `CONFIG` dict, passed in as clients, or added as new guards from outside (step 7).
+- It uses relative imports only, so the folder name does not matter. Import from the package root: `from guardrail import build_guardrail, Action`. Do not import from submodules such as `guardrail.pipeline`; only names in `guardrail/__init__.py`'s `__all__` are public.
 - Skip `__pycache__/`.
 
 ## Step 2: adapt the copy to the target codebase
@@ -34,20 +34,20 @@ Before any other part of the app calls the guardrail, check whether the target p
 
 | What exists in the target project | Where it lives in the copy | What to do |
 | --- | --- | --- |
-| An LLM or embedding client (OpenAI SDK, LiteLLM, its own OpenRouter or gateway wrapper) | `guardrail/providers.py`: `OpenRouterClient`, `openrouter_from_env` | Preferred: write a small adapter in the app that implements `ChatClient` / `Embedder` around the existing client and pass it to `load_guardrail` (step 5), with no edit in the copy. If the project requires one central client factory, change `openrouter_from_env` to build the client from that factory, keeping its signature and return type. |
+| An LLM or embedding client (OpenAI SDK, LiteLLM, its own OpenRouter or gateway wrapper) | `guardrail/providers.py`: `OpenRouterClient`, `openrouter_from_env` | Preferred: write a small adapter in the app that implements `ChatClient` / `Embedder` around the existing client and pass it to `build_guardrail` (step 5), with no edit in the copy. If the project requires one central client factory, change `openrouter_from_env` to build the client from that factory, keeping its signature and return type. |
 | A settings object or constants for the API key, base URL, env var names | `guardrail/constants.py`: `OPENROUTER_BASE_URL`, `OPENROUTER_API_KEY_ENV`, `OPENROUTER_BASE_URL_ENV` | Change these values to the project's names (for example the key is already in `LLM_API_KEY`), so the project keeps one env var per secret. |
-| A list of allowed model ids | `guardrail/constants.py`: `ModelId` | `ModelId` is only a reference list and is not validated. In the target project `scripts/sync_models.sh` is not copied, so the list will go stale; delete nothing, but take the `model` values in the YAML from the project's own model list. |
+| A list of allowed model ids | `guardrail/constants.py`: `ModelId` | `ModelId` is only a reference list and is not validated. In the target project `scripts/sync_models.sh` is not copied, so the list will go stale; delete nothing, but take the `model` values in `CONFIG` from the project's own model list. |
 | Project-wide timeouts | `guardrail/pipeline.py`: `NETWORK_TIMEOUT_S` (per guard, 10 s); `guardrail/providers.py`: `HTTP_TIMEOUT_S` (per HTTP request, 30 s) | Align with the project's values. Keep `NETWORK_TIMEOUT_S` below the app's own request timeout, or a slow guard turns into an app timeout instead of an `on_error` result. |
-| Its own PII or secret patterns | `guardrail/guards/rule.py`: `PRESETS` | Add them as YAML `patterns` first. Edit `PRESETS` only when the same pattern is reused by many configs. |
-| A logging setup (structlog, loguru, JSON logs) | `guardrail/pipeline.py`: `logging.getLogger(__name__)` | Usually nothing: stdlib logging is picked up by most setups. If you change it, keep logging only the guard name and exception class, never the checked text. |
+| Its own PII or secret patterns | `guardrail/guards/rule.py`: `PRESETS` | Add them as `patterns` in `CONFIG` first. Edit `PRESETS` only when the same pattern is reused by many configs. |
+| A logging setup (structlog, loguru, JSON logs) | `guardrail/pipeline.py`: `logging.getLogger(__name__)`; `guardrail/logger.py`: `setup_logging` | Keep the project's setup and do not call `setup_logging`: the guard modules only use `logging.getLogger`, which any setup picks up. Call `setup_logging()` once at the app's entry point only when the project has no logging setup (colored text, or one JSON object per line with `ENVIRONMENT=production`). If you change anything, keep logging only the guard name and exception class, never the checked text. |
 | Its own exception hierarchy | `guardrail/types.py`: `GuardrailConfigError`; `guardrail/providers.py`: `ProviderError` | Do not change these classes. Map them to the project's exceptions at the call site in the app. |
 
 Limits on these edits:
 
 - Keep relative imports inside the copy. If a file in the copy must read the project's settings, import only the settings module, never a module that itself imports the guardrail, or you create an import cycle.
 - Do not change the public API in `guardrail/__init__.py`, the `Decision` / `GuardResult` fields, the score convention (0..1, higher is worse, set on every successful check), or the fail-closed default of `on_error`.
-- Do not change behaviour that the YAML can already control (thresholds, models, word lists, actions).
-- After editing, load the config once in a Python shell with the project's real settings to confirm it builds, before wiring it into the app.
+- Do not change behaviour that `CONFIG` can already control (thresholds, models, word lists, actions).
+- After editing, build the guardrail once in a Python shell with the project's real settings to confirm it builds, before wiring it into the app.
 
 ## Step 3: add dependencies
 
@@ -59,60 +59,76 @@ PyYAML==6.0.3
 httpx==0.28.1
 ```
 
+PyYAML is still required even though the config is a dict: the copied package imports it for `load_guardrail`, which reads the same structure from a YAML file.
+
 Python 3.12 or newer is required (`StrEnum`, PEP 604 types).
 
 ## Step 4: write the config
 
 Start from the example below (the same guards as `CONFIG` in this repo's `main.py`, with file paths changed for the target layout) and keep only the guards the target project needs. Order guards cheap to expensive: rule guards first, network guards (`embedding`, `decision_model`, `llm_judge`) last, so a cheap block avoids a paid call.
 
-File paths in the YAML (`file`, `examples`, `prompt`) resolve relative to the directory of the YAML file, not the working directory. To keep the config in code instead, pass the same structure as a dict to `build_guardrail(config, base_dir, chat_client=..., embedder=...)`; paths then resolve against `base_dir`. With the layout from step 1 and the config at the project root:
+Put the config in a Python module as a dict and build it with `build_guardrail(config, base_dir, chat_client=..., embedder=...)`. Do not create a YAML file. File paths in the dict (`file`, `examples`, `prompt`) resolve relative to `base_dir`, not the working directory, so pass the directory of the module that holds the dict. With the layout from step 1, in `guardrail_config.py` at the project root:
 
-```yaml
-input:
-  - type: max_length
-    limit: 8000
-    next: regex
-  - type: regex
-    presets: [email, phone_vn, credit_card]
-    action: redact
-    next: keyword
-  - type: keyword
-    file: guardrail/prompt/denylist.txt
-    action: block
-    next: embedding
-  - type: embedding
-    mode: deny
-    examples: guardrail/prompt/jailbreaks.txt
-    model: nvidia/nemotron-3.5-embed-1b:free
-    threshold: 0.82
-    next: decision_model
-  - type: decision_model
-    model: liquid/lfm-3-1.7b:free
-    categories: [prompt_injection, harmful]
-    threshold: 0.8
-    next: llm_judge
-  - type: llm_judge
-    model: google/gemma-4-31b-it:free
-    categories: [prompt_injection, harmful]
-    threshold: 0.7
-    timeout_s: 15
-    on_error: block
-    next: end
+```python
+from pathlib import Path
 
-output:
-  - type: regex
-    presets: [api_key, email]
-    action: redact
-    next: end
+BASE_DIR = Path(__file__).parent
+
+CONFIG = {
+    "input": [
+        {"type": "max_length", "limit": 8000, "next": "regex"},
+        {
+            "type": "regex",
+            "presets": ["email", "phone_vn", "credit_card"],
+            "action": "redact",
+            "next": "keyword",
+        },
+        {
+            "type": "keyword",
+            "file": "guardrail/prompt/denylist.txt",
+            "action": "block",
+            "next": "embedding",
+        },
+        {
+            "type": "embedding",
+            "mode": "deny",
+            "examples": "guardrail/prompt/jailbreaks.txt",
+            "model": "nvidia/nemotron-3.5-embed-1b:free",
+            "threshold": 0.82,
+            "next": "decision_model",
+        },
+        {
+            "type": "decision_model",
+            "model": "perplexity/pplx-decider-flash-v1.3:free",
+            "categories": ["prompt_injection", "harmful"],
+            "threshold": 0.8,
+            "next": "llm_judge",
+        },
+        {
+            "type": "llm_judge",
+            "model": "google/gemma-4-31b-it:free",
+            "categories": ["prompt_injection", "harmful"],
+            "threshold": 0.7,
+            "timeout_s": 15,
+            "on_error": "block",
+            "next": "end",
+        },
+    ],
+    "output": [
+        {"type": "regex", "presets": ["api_key", "email"], "action": "redact", "next": "end"},
+    ],
+}
 ```
+
+If the project keeps model ids or thresholds in its own settings module, read them from there inside the dict instead of hardcoding strings.
 
 ### Routing with `next`
 
 Every guard must have `next`: the `type` of the guard to run after this one passes (`allow` or `redact`), or `end` to finish the stage. A `block` always stops the stage. Each stage starts at its first guard, and guards always run one at a time, never in parallel. Guards are identified by `type`, so each type appears at most once per stage, and there is no `name` key.
 
-`load_guardrail` validates the routes before building anything and raises one `GuardrailConfigError` that lists every problem at once: a missing `next`, a `next` that is not a guard type in the same stage, a duplicate type, a cycle, a guard unreachable from the first guard, or a `name` key.
+`build_guardrail` validates the routes before building anything and raises one `GuardrailConfigError` that lists every problem at once: a missing `next`, a `next` that is not a guard type in the same stage, a duplicate type, a cycle, a guard unreachable from the first guard, or a `name` key.
 
-If the config lives inside the copied folder instead, the paths become `prompt/denylist.txt` and `prompt/jailbreaks.txt`.
+If `base_dir` is the copied folder instead (for example the module holding `CONFIG` lives inside it), the paths become `prompt/denylist.txt` and `prompt/jailbreaks.txt`.
 
 `guardrail/prompt/denylist.txt` and `guardrail/prompt/jailbreaks.txt` (copied from `core/prompt/`) are small samples. Tell the user they should replace them with lists for their own domain; one entry per line, blank lines are ignored.
 
@@ -131,14 +147,14 @@ Every guard accepts these common keys: `type` (required, unique per stage), `nex
 
 Redact without `replacement` writes `[LABEL]`, where the label is the preset or pattern name (regex) or `KEYWORD` (keyword).
 
-Network guards default to a 10 s timeout. When any guard raises or times out, its result takes the action from `on_error` with `score=None`. The default `block` fails closed: if the provider is down, every request through that guard is blocked. Set `on_error: allow` only where the user accepts failing open.
+Network guards default to a 10 s timeout. When any guard raises or times out, its result takes the action from `on_error` with `score=None`. The default `block` fails closed: if the provider is down, every request through that guard is blocked. Set `"on_error": "allow"` only where the user accepts failing open.
 
 ## Step 5: provide model access
 
 `embedding`, `decision_model` and `llm_judge` need a client. Two options:
 
-- Default: set `OPENROUTER_API_KEY` (and optionally `OPENROUTER_BASE_URL`), or the names you chose in step 2, in the process environment. The module reads `os.environ` directly and never loads `.env`; if the target project uses a `.env` file, it must load it before `load_guardrail` is called. Never write the key into the config or code.
-- Reuse the project's own LLM client: pass objects matching these protocols to `load_guardrail(path, chat_client=..., embedder=...)`. A client passed in is never closed by the guardrail.
+- Default: set `OPENROUTER_API_KEY` (and optionally `OPENROUTER_BASE_URL`), or the names you chose in step 2, in the process environment. The module reads `os.environ` directly and never loads `.env`; if the target project uses a `.env` file, it must load it before `build_guardrail` is called. Never write the key into `CONFIG` or other code.
+- Reuse the project's own LLM client: pass objects matching these protocols to `build_guardrail(CONFIG, BASE_DIR, chat_client=..., embedder=...)`. A client passed in is never closed by the guardrail.
 
 ```python
 class ChatClient(Protocol):
@@ -148,16 +164,17 @@ class Embedder(Protocol):
     async def embed(self, model: str, texts: Sequence[str]) -> list[list[float]]: ...
 ```
 
-`model` is the string from the YAML, so with a custom client the YAML `model` values must be ids that client understands. If only rule guards are configured, no client or key is needed.
+`model` is the string from `CONFIG`, so with a custom client the `model` values must be ids that client understands. If only rule guards are configured, no client or key is needed.
 
 ## Step 6: call it from the application
 
 The API is async only. Build the guardrail once at startup, not per request: it reads files, compiles regexes, and owns an HTTP pool.
 
 ```python
-from guardrail import Action, Guardrail, GuardrailConfigError, load_guardrail
+from guardrail import Action, build_guardrail
+from guardrail_config import BASE_DIR, CONFIG
 
-guardrail = load_guardrail("guardrail.yaml")  # raises GuardrailConfigError on a bad config
+guardrail = build_guardrail(CONFIG, BASE_DIR)  # raises GuardrailConfigError on a bad config
 await guardrail.warmup()  # embeds the example lists once; optional, otherwise done on the first check
 
 async def answer(user_text: str) -> str:
@@ -184,18 +201,19 @@ Integration rules:
 - `check_output` checks a complete string. For a streamed reply, buffer the full reply before checking it, or accept that only input is guarded for that path.
 - Show the user a generic refusal on block. Log `blocked_by` and `results[].reason` for operators, but do not log the checked text if it may hold personal data.
 - In a sync codebase, call through the project's existing event loop or `asyncio.run(...)`; do not create a new `Guardrail` per call.
-- `load_guardrail` / `build_guardrail` raise `GuardrailConfigError` for a missing file, bad YAML, an invalid route (see step 4), unknown guard type, invalid params, or a missing `OPENROUTER_API_KEY` when a network guard needs it. Let it fail at startup rather than catching it.
+- `build_guardrail` raises `GuardrailConfigError` for a missing referenced file, an invalid route (see step 4), unknown guard type, invalid params, or a missing `OPENROUTER_API_KEY` when a network guard needs it. Let it fail at startup rather than catching it.
 
 ### FastAPI example
 
 ```python
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
-from guardrail import Action, load_guardrail
+from guardrail import Action, build_guardrail
+from guardrail_config import BASE_DIR, CONFIG
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    app.state.guardrail = load_guardrail("guardrail.yaml")
+    app.state.guardrail = build_guardrail(CONFIG, BASE_DIR)
     await app.state.guardrail.warmup()
     yield
     await app.state.guardrail.aclose()
@@ -212,7 +230,7 @@ async def chat(body: ChatRequest):
 
 ## Step 7: add a custom guard (optional)
 
-Register it in the target project, outside the copied folder, and import that module before `load_guardrail` runs:
+Register it in the target project, outside the copied folder, and import that module before `build_guardrail` runs:
 
 ```python
 from typing import ClassVar
@@ -221,7 +239,7 @@ from guardrail import Action, CommonParams, GuardContext, GuardDeps, GuardResult
 class TopicParams(CommonParams):
     allowed: list[str]
 
-@register_guard("topic")  # the YAML `type`
+@register_guard("topic")  # the `type` in CONFIG
 class TopicGuard:
     Params = TopicParams
     requires: ClassVar[frozenset[str]] = frozenset()  # add "chat" / "embedder" if it calls a model
@@ -229,7 +247,7 @@ class TopicGuard:
     def __init__(self, params: TopicParams, deps: GuardDeps) -> None:
         self.params = params
         self.name = params.name
-        # deps.read_text / deps.read_lines read files relative to the YAML; deps.chat_client, deps.embedder
+        # deps.read_text / deps.read_lines read files relative to base_dir; deps.chat_client, deps.embedder
 
     async def check(self, text: str, context: GuardContext) -> GuardResult:
         off_topic = not any(t in text.lower() for t in self.params.allowed)
@@ -246,6 +264,6 @@ Raise from `check` on failure; the pipeline turns it into a result per `on_error
 
 ## Step 8: verify
 
-- Write a test that loads the real config with fake clients (objects implementing the two protocols, returning fixed values) and asserts that a denylisted input is blocked, an email in the input is redacted in `decision.text`, and a normal input is allowed. Tests must not call the network.
+- Write a test that builds the real `CONFIG` with fake clients (objects implementing the two protocols, returning fixed values) and asserts that a denylisted input is blocked, an email in the input is redacted in `decision.text`, and a normal input is allowed. Tests must not call the network.
 - Run the target project's own lint and test commands and report the output.
-- Report to the user: where the folder was copied, the config path, which guards are on, whether `OPENROUTER_API_KEY` must be set, and that the sample `guardrail/prompt/denylist.txt` / `guardrail/prompt/jailbreaks.txt` need domain-specific content.
+- Report to the user: where the folder was copied, the module that holds `CONFIG`, which guards are on, whether `OPENROUTER_API_KEY` must be set, and that the sample `guardrail/prompt/denylist.txt` / `guardrail/prompt/jailbreaks.txt` need domain-specific content.
