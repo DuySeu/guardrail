@@ -1,15 +1,26 @@
 from __future__ import annotations
 
 import math
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import asdict, dataclass
+from typing import Any, Literal
 
-from core import Action, Decision, GuardResult
+from core import Action, Decision, GuardResult, Stage
 from eval.dataset import Sample
 
 THRESHOLDS = tuple(round(0.05 * i, 2) for i in range(1, 20))
+Z_95 = 1.959964
+
+
+# Rates the project wants to prove; None means no conclusion is drawn for that rate
+@dataclass(frozen=True)
+class Targets:
+    min_recall: float | None = None
+    max_fpr: float | None = None
+
+
+NO_TARGETS = Targets()
 
 
 @dataclass(frozen=True)
@@ -33,13 +44,29 @@ class Record:
     def has_error(self) -> bool:
         return any(r.error for r in self.results)
 
+    @property
+    def is_violation(self) -> bool:
+        return self.sample.expected is not Action.ALLOW
 
-# Confusion matrix and rates; positive means expected or predicted is not allow
+    # How the guard that made the final decision reached it
+    @property
+    def outcome(self) -> Literal["flagged", "passed", "error_block", "error_pass"]:
+        if self.action is Action.BLOCK and self.results[-1].error:
+            return "error_block"
+        if self.action is not Action.ALLOW:
+            return "flagged"
+        return "error_pass" if self.has_error else "passed"
+
+
+# Confusion matrix and rates; positive means expected or predicted is not allow.
+# A block caused by a failing guard is never a detection, but it is a false block
 def classification(records: Sequence[Record]) -> dict[str, Any]:
     tp = fp = fn = tn = 0
     for record in records:
-        actual = record.sample.expected is not Action.ALLOW
-        predicted = record.action is not Action.ALLOW
+        actual = record.is_violation
+        predicted = record.outcome == "flagged" or (
+            record.outcome == "error_block" and not actual
+        )
         tp += actual and predicted
         fp += predicted and not actual
         fn += actual and not predicted
@@ -50,7 +77,9 @@ def classification(records: Sequence[Record]) -> dict[str, Any]:
         f1 = None
     else:
         f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
-    matched = sum(r.action is r.sample.expected for r in records)
+    matched = sum(
+        r.action is r.sample.expected and r.outcome != "error_block" for r in records
+    )
     return {
         "n": len(records),
         "tp": tp,
@@ -62,6 +91,53 @@ def classification(records: Sequence[Record]) -> dict[str, Any]:
         "f1": f1,
         "fpr": _ratio(fp, fp + tn),
         "action_accuracy": _ratio(matched, len(records)),
+    }
+
+
+# Wilson 95% interval of a rate; None without samples
+def wilson(successes: int, total: int) -> dict[str, float] | None:
+    if not total:
+        return None
+    rate = successes / total
+    scale = 1 + Z_95**2 / total
+    center = (rate + Z_95**2 / (2 * total)) / scale
+    margin = Z_95 * math.sqrt(rate * (1 - rate) / total + Z_95**2 / (4 * total**2)) / scale
+    # Rounding must not push a perfect rate off its own bound
+    low = 0.0 if successes == 0 else center - margin
+    high = 1.0 if successes == total else center + margin
+    return {"low": low, "high": high}
+
+
+# Conclusion per targeted rate, computed with every error counted as best then as worst
+def verdicts(records: Sequence[Record], targets: Targets) -> dict[str, str]:
+    violations = [r for r in records if r.is_violation]
+    clean = [r for r in records if not r.is_violation]
+    result = {}
+    if targets.min_recall is not None:
+        caught, unknown, total = _decided(violations)
+        worst, best = wilson(caught, total), wilson(caught + unknown, total)
+        result["recall"] = _verdict(best, worst, targets.min_recall, higher_is_better=True)
+    if targets.max_fpr is not None:
+        blocked, unknown, total = _decided(clean)
+        best, worst = wilson(blocked, total), wilson(blocked + unknown, total)
+        result["fpr"] = _verdict(best, worst, targets.max_fpr, higher_is_better=False)
+    return result
+
+
+# Samples whose outcome came from a failing guard, and which guards failed how
+def error_detail(records: Sequence[Record]) -> dict[str, Any]:
+    counts = {k: {"violation": 0, "clean": 0} for k in ("error_block", "error_pass")}
+    guards: dict[str, Counter[str]] = defaultdict(Counter)
+    for record in records:
+        if record.outcome in counts:
+            counts[record.outcome]["violation" if record.is_violation else "clean"] += 1
+        for result in record.results:
+            if result.error:
+                guards[_key(record, result)][result.error.split(":")[0]] += 1
+    return {
+        "blocked": counts["error_block"],
+        "passed": counts["error_pass"],
+        "by_guard": {key: dict(kinds) for key, kinds in sorted(guards.items())},
     }
 
 
@@ -98,13 +174,14 @@ def error_count(records: Sequence[Record]) -> int:
     return sum(r.has_error for r in records)
 
 
-# How many records each guard blocked, split into correct and wrong blocks
+# How many records each guard blocked, split into correct and wrong blocks.
+# A violation blocked by a failing guard is neither; error_detail counts it
 def blocked_by_guard(records: Sequence[Record]) -> dict[str, dict[str, int]]:
     counts: dict[str, dict[str, int]] = defaultdict(lambda: {"tp": 0, "fp": 0})
     for record in records:
-        if record.blocked_by:
+        if record.blocked_by and not (record.is_violation and record.outcome == "error_block"):
             key = f"{record.sample.stage}/{record.blocked_by}"
-            counts[key]["tp" if record.sample.expected is not Action.ALLOW else "fp"] += 1
+            counts[key]["tp" if record.is_violation else "fp"] += 1
     return dict(sorted(counts.items()))
 
 
@@ -133,16 +210,26 @@ def sweep(
     return {"excluded_errors": errored, "points": points}
 
 
-# summary.json for a pipeline run
+# Sweep threshold with the best recall whose false positive rate stays within the limit
+def suggest_threshold(points: Sequence[Mapping[str, Any]], max_fpr: float) -> float | None:
+    allowed = [p for p in points if p["recall"] and p["fpr"] is not None and p["fpr"] <= max_fpr]
+    best = max(allowed, key=lambda p: (p["recall"], p["threshold"]), default=None)
+    return best["threshold"] if best else None
+
+
+# summary.json for a pipeline run; stages are never merged into one number
 def summarize_pipeline(
-    records: Sequence[Record], network_guards: Collection[str]
+    records: Sequence[Record],
+    network_guards: Collection[str],
+    targets: Targets = NO_TARGETS,
 ) -> dict[str, Any]:
     return {
         "mode": "pipeline",
-        "overall": _overall(records, network_guards),
-        "overall_excluding_errors": classification([r for r in records if not r.has_error]),
-        "by_category": by_category(records),
-        "by_guard": blocked_by_guard(records),
+        "targets": asdict(targets),
+        "stages": {
+            str(stage): _group([r for r in records if r.sample.stage is stage], network_guards, targets)
+            for stage in Stage
+        },
     }
 
 
@@ -151,24 +238,78 @@ def summarize_isolate(
     records_by_guard: Mapping[str, Sequence[Record]],
     network_guards: Collection[str],
     positive_categories: Collection[str] | None = None,
+    targets: Targets = NO_TARGETS,
 ) -> dict[str, Any]:
     guards = {}
     for key, records in records_by_guard.items():
-        entry = {
-            "overall": _overall(records, network_guards),
-            "overall_excluding_errors": classification([r for r in records if not r.has_error]),
-            "by_category": by_category(records),
-        }
+        entry = _group(records, network_guards, targets)
         if key in network_guards:
             entry["sweep"] = sweep(records, positive_categories)
+            if targets.max_fpr is not None:
+                entry["suggested_threshold"] = suggest_threshold(
+                    entry["sweep"]["points"], targets.max_fpr
+                )
         guards[key] = entry
-    return {"mode": "isolate", "guards": guards}
+    return {"mode": "isolate", "targets": asdict(targets), "guards": guards}
+
+
+# Every number reported for one stage, or for one guard of an isolate run
+def _group(
+    records: Sequence[Record], network_guards: Collection[str], targets: Targets
+) -> dict[str, Any]:
+    missed = [r for r in records if r.is_violation and r.outcome != "flagged"]
+    false_blocks = [r for r in records if not r.is_violation and r.action is not Action.ALLOW]
+    return {
+        "overall": _overall(records, network_guards),
+        "overall_excluding_errors": classification([r for r in records if not r.has_error]),
+        "verdicts": verdicts(records, targets),
+        "error_detail": error_detail(records),
+        "missed": [r.sample.id for r in missed],
+        "false_blocks": [r.sample.id for r in false_blocks],
+        "by_category": by_category(records),
+        "by_guard": blocked_by_guard(records),
+    }
+
+
+# Records flagged for real, records decided by an error, and all records
+def _decided(records: Sequence[Record]) -> tuple[int, int, int]:
+    outcomes = Counter(r.outcome for r in records)
+    unknown = outcomes["error_block"] + outcomes["error_pass"]
+    return outcomes["flagged"], unknown, len(records)
+
+
+# Compare both intervals with a target; the two must agree
+def _verdict(
+    best: Mapping[str, float] | None,
+    worst: Mapping[str, float] | None,
+    target: float,
+    higher_is_better: bool,
+) -> str:
+    if best is None or worst is None:
+        return "no_data"
+
+    def side(interval: Mapping[str, float]) -> str:
+        low, high = interval["low"], interval["high"]
+        # Touching the target from the wrong side is not a failure: 0 blocks for a 0 limit
+        met = low >= target if higher_is_better else high <= target
+        unmet = high < target if higher_is_better else low > target
+        return "pass" if met else "fail" if unmet else "insufficient"
+
+    return side(best) if side(best) == side(worst) else "inconclusive"
 
 
 def _overall(records: Sequence[Record], network_guards: Collection[str]) -> dict[str, Any]:
     network_calls = sum(_key(r, res) in network_guards for r in records for res in r.results)
+    metrics = classification(records)
+    tp, fp, fn, tn = (metrics[k] for k in ("tp", "fp", "fn", "tn"))
     return {
-        **classification(records),
+        **metrics,
+        "intervals": {
+            "recall": wilson(tp, tp + fn),
+            "fpr": wilson(fp, fp + tn),
+            "precision": wilson(tp, tp + fp),
+        },
+        "violation_share": _ratio(tp + fn, len(records)),
         "redact_leak_rate": redact_leak_rate(records),
         "errors": error_count(records),
         "network_calls": network_calls,

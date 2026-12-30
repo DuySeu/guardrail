@@ -157,11 +157,14 @@ Mỗi dòng của dataset là một mẫu JSONL có nhãn:
 ```
 
 ```sh
-# Đo toàn bộ pipeline
-../.venv/bin/python main.py eval --dataset datasets/sample.jsonl
+# Xem kế hoạch: số câu, số lần gọi model tối đa, mức tốt nhất có thể kết luận
+../.venv/bin/python main.py eval --dataset datasets/sample.jsonl --plan
+
+# Đo toàn bộ pipeline; --yes cho phép gọi model, hai mục tiêu là tuỳ chọn
+../.venv/bin/python main.py eval --dataset datasets/sample.jsonl --yes --min-recall 0.7 --max-fpr 0.05
 
 # Đo từng guard riêng lẻ + quét ngưỡng cho guard mạng
-../.venv/bin/python main.py eval --dataset datasets/sample.jsonl --isolate --categories prompt_injection
+../.venv/bin/python main.py eval --dataset datasets/sample.jsonl --isolate --categories prompt_injection --yes
 
 # So sánh hai lần chạy (cùng chế độ)
 ../.venv/bin/python main.py compare _workspace/runs/<A> _workspace/runs/<B>
@@ -171,7 +174,17 @@ Mỗi dòng của dataset là một mẫu JSONL có nhãn:
 ../.venv/bin/python main.py fetch toxic_chat
 ```
 
-Mỗi lần chạy tạo một thư mục mới `_workspace/runs/<timestamp>/` gồm `records.jsonl`, `summary.json`, `summary.md` và `config.yaml` (bản sao của `CONFIG` lúc chạy, để biết run đó dùng cấu hình nào). Báo cáo có precision, recall, F1, FPR, độ chính xác theo action, tỉ lệ rò rỉ khi redact, số lệnh gọi mạng và độ trễ p50/p95, chia theo category và theo guard đã block.
+Mỗi lần chạy tạo một thư mục mới `_workspace/runs/<timestamp>/` gồm `records.jsonl`, `summary.json`, `summary.md`, `config.yaml` (bản sao của `CONFIG` lúc chạy) và `manifest.json` (ngày chạy, mục tiêu, tham số guard, mã băm của dataset, `core/` và từng file mà cấu hình trỏ tới).
+
+Cách đọc báo cáo:
+
+- Chiều vào và chiều ra có bảng riêng, không có số gộp. Recall, FPR và precision đi kèm khoảng tin cậy Wilson 95%.
+- **Lỗi kỹ thuật không được tính là phát hiện.** Câu vi phạm bị chặn vì guard lỗi hay quá giờ vẫn là chưa phát hiện được; câu sạch bị chặn vì lỗi vẫn là chặn oan. Cả hai được đếm riêng.
+- Có `--min-recall` hoặc `--max-fpr` thì mỗi chỉ số có kết luận: ĐẠT hoặc CHƯA ĐẠT khi cả khoảng tin cậy nằm về một phía, CHƯA ĐỦ DỮ LIỆU khi khoảng vắt qua mục tiêu, CHƯA KẾT LUẬN ĐƯỢC khi câu lỗi có thể làm đổi kết luận.
+- Câu trùng câu mẫu của guard `embedding` bị loại khỏi phép đo; câu trùng danh sách từ chỉ được cảnh báo.
+- Với `--isolate`, có `--max-fpr` thì báo cáo gợi ý ngưỡng phát hiện nhiều nhất mà chặn oan không quá mức đó.
+
+Cấu hình có guard gọi mạng mà thiếu `--yes` thì lệnh chỉ in kế hoạch, không gọi model và thoát với mã 1. Mỗi câu được gọi đúng một lần, câu lỗi không chạy lại.
 
 Chế độ `--isolate` tồn tại vì khi chạy pipeline, guard đầu tiên block sẽ dừng chuỗi, nên không đo được độ chính xác của các guard phía sau.
 

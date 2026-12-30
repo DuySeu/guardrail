@@ -15,7 +15,7 @@ Run everything from the repo root with the shared Lab venv at `../.venv` (Python
 UV_PROJECT_ENVIRONMENT=../.venv uv sync --inexact                     # install pyproject.toml + uv.lock
 
 ../.venv/bin/python main.py check "text" [--stage output --user-input "q"]
-../.venv/bin/python main.py eval --dataset datasets/sample.jsonl [--isolate] [--concurrency 4] [--categories prompt_injection]
+../.venv/bin/python main.py eval --dataset datasets/sample.jsonl [--plan | --yes] [--min-recall 0.7] [--max-fpr 0.05] [--isolate] [--concurrency 4] [--categories prompt_injection]
 ../.venv/bin/python main.py compare _workspace/runs/<A> _workspace/runs/<B>
 ../.venv/bin/python main.py fetch prompt_injections|toxic_chat           # writes datasets/public/<name>.jsonl
 ./scripts/sync_models.sh                                               # refresh ModelId in core/constants.py
@@ -33,7 +33,7 @@ Guard contract (`core/registry.py`): a class decorated with `@register_guard("<c
 
 Score convention, relied on by eval: `GuardResult.score` is a violation score in 0..1 (higher means worse) and must be set on every successful check, including `allow`. Rule guards return 1.0 or 0.0. When a guard raises or times out, the pipeline (not the guard) builds the result: `score=None`, `category=None`, text unchanged, and action taken from `on_error` (default `block`, fail closed). Logs carry only the guard name and exception class, never the checked text.
 
-Eval: `eval/runner.py` runs either the full pipeline per sample (`run_pipeline`) or each guard alone via `Guardrail.only(stage, name)` (`run_isolate`, ignores `next`), because short-circuiting hides how accurate later guards are. Guards are keyed `"<stage>/<type>"` since types are unique only per stage. `eval/metrics.py` is pure functions over `Record`s. "Positive" means expected (or predicted) is not `allow`. Rates are `None` when the denominator is zero. `eval/report.py` writes `records.jsonl`, `summary.json`, `summary.md` and a config copy into a new `_workspace/runs/<timestamp>/` directory, refusing to overwrite. `compare` refuses runs of different modes.
+Eval: `eval/runner.py` runs either the full pipeline per sample (`run_pipeline`) or each guard alone via `Guardrail.only(stage, name)` (`run_isolate`, ignores `next`), because short-circuiting hides how accurate later guards are. Guards are keyed `"<stage>/<type>"` since types are unique only per stage. `eval/metrics.py` is pure functions over `Record`s. "Positive" means expected (or predicted) is not `allow`. Rates are `None` when the denominator is zero. `Record.outcome` looks at the guard that made the final decision: a block caused by a failing guard is never a true positive, but it is a false positive on a clean sample. Pipeline summaries are per stage (`stages.<stage>`), never merged. `verdicts` compares Wilson intervals with `Targets`, computing errors as best and as worst case. `eval/plan.py` prints the plan and finds samples equal to an `embedding` example (excluded) or a word-list entry (warned); without `--yes`, a config with network guards stops there and exits 1. `eval/report.py` writes `records.jsonl`, `summary.json`, `summary.md`, `manifest.json` (`eval/manifest.py`, content hashes) and a config copy into a new `_workspace/runs/<timestamp>/` directory, refusing to overwrite. `compare` refuses runs of different modes.
 
 ## Conventions
 

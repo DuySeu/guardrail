@@ -121,11 +121,12 @@ def test_summary_excluding_errors_drops_errored_samples():
          for r in records],
         network_guards={"input/g"},
     )
-    assert summary["overall"]["fp"] == 1
-    assert summary["overall"]["errors"] == 1
-    assert summary["overall"]["network_calls"] == 2
-    assert summary["overall_excluding_errors"]["fp"] == 0
-    assert summary["by_guard"] == {"input/g": {"tp": 0, "fp": 1}}
+    stage = summary["stages"]["input"]
+    assert stage["overall"]["fp"] == 1
+    assert stage["overall"]["errors"] == 1
+    assert stage["overall"]["network_calls"] == 2
+    assert stage["overall_excluding_errors"]["fp"] == 0
+    assert stage["by_guard"] == {"input/g": {"tp": 0, "fp": 1}}
 
 
 def test_p95_of_single_record_equals_its_latency():

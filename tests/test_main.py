@@ -64,17 +64,17 @@ def test_eval_writes_run_directory_and_compare_prints_table(tmp_path, capsys, mo
     dataset.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows), encoding="utf-8")
 
     assert main.main(["eval", "--dataset", str(dataset)]) == 0
-    first_run = tmp_path / "runs" / capsys.readouterr().out.splitlines()[0].split("/")[-1]
+    [first_run] = (tmp_path / "runs").iterdir()
     assert yaml.safe_load((first_run / "config.yaml").read_text(encoding="utf-8")) == RULES
     summary = json.loads((first_run / "summary.json").read_text(encoding="utf-8"))
-    assert summary["overall"]["recall"] == 1.0
+    assert summary["stages"]["input"]["overall"]["recall"] == 1.0
 
     second_run = tmp_path / "runs" / "copy"
     second_run.mkdir()
     for name in ("summary.json",):
         (second_run / name).write_bytes((first_run / name).read_bytes())
     assert main.main(["compare", str(first_run), str(second_run)]) == 0
-    assert "| overall.recall | 1.000 | 1.000 | 0.000 |" in capsys.readouterr().out
+    assert "| stages.input.overall.recall | 1.000 | 1.000 | 0.000 |" in capsys.readouterr().out
 
 
 def test_eval_exits_2_on_missing_dataset(tmp_path, capsys):
