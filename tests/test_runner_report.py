@@ -107,14 +107,15 @@ def _raw(config):
 
 def _pipeline_run(config, run_dir):
     records = asyncio.run(run_pipeline(load_guardrail(config), SAMPLES, 2))
-    write_run(run_dir, pipeline_rows(records), summarize_pipeline(records, set()), _raw(config))
+    write_run(run_dir, pipeline_rows(records), summarize_pipeline(records, set()), _raw(config), {})
 
 
-def test_write_run_creates_four_files(config, tmp_path):
+def test_write_run_creates_five_files(config, tmp_path):
     run_dir = tmp_path / "runs" / "r1"
     _pipeline_run(config, run_dir)
     assert sorted(p.name for p in run_dir.iterdir()) == [
         "config.yaml",
+        "manifest.json",
         "records.jsonl",
         "summary.json",
         "summary.md",
@@ -140,8 +141,8 @@ def test_isolate_rows_have_one_line_per_guard_and_sample(config, tmp_path):
     summary = summarize_isolate(runs, {"input/test_word_b"})
     assert "sweep" in summary["guards"]["input/test_word_b"]
     assert "sweep" not in summary["guards"]["input/test_word_a"]
-    write_run(tmp_path / "iso", rows, summary, _raw(config))
-    assert "Threshold sweep: input/test_word_b" in (tmp_path / "iso" / "summary.md").read_text(encoding="utf-8")
+    write_run(tmp_path / "iso", rows, summary, _raw(config), {})
+    assert "Thử ngưỡng: input/test_word_b" in (tmp_path / "iso" / "summary.md").read_text(encoding="utf-8")
 
 
 def test_compare_reports_metric_deltas(config, tmp_path):
@@ -149,13 +150,13 @@ def test_compare_reports_metric_deltas(config, tmp_path):
     config.write_text("input:\n  - {type: test_word_a, word: alpha, next: end}\n", encoding="utf-8")
     _pipeline_run(config, tmp_path / "b")
     table = compare(tmp_path / "a", tmp_path / "b")
-    recall_row = next(line for line in table.splitlines() if line.startswith("| overall.recall |"))
-    assert recall_row == "| overall.recall | 1.000 | 0.667 | -0.333 |"
+    recall_row = next(line for line in table.splitlines() if line.startswith("| stages.input.overall.recall |"))
+    assert recall_row == "| stages.input.overall.recall | 1.000 | 0.667 | -0.333 |"
 
 
 def test_compare_rejects_different_modes(config, tmp_path):
     _pipeline_run(config, tmp_path / "a")
     runs = asyncio.run(run_isolate(load_guardrail(config), SAMPLES, 2))
-    write_run(tmp_path / "b", isolate_rows(runs), summarize_isolate(runs, set()), _raw(config))
+    write_run(tmp_path / "b", isolate_rows(runs), summarize_isolate(runs, set()), _raw(config), {})
     with pytest.raises(ReportError, match="cannot compare"):
         compare(tmp_path / "a", tmp_path / "b")
