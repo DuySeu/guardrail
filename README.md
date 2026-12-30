@@ -21,7 +21,7 @@ flowchart LR
 
 - **Ba hành động**: `allow`, `redact` (che PII, văn bản đã che được chuyển cho guard sau), `block` (dừng ngay).
 - **Định tuyến bằng `next`**: mỗi guard chỉ định guard chạy tiếp theo; cấu hình sai (thiếu `next`, vòng lặp, guard không tới được) bị báo **tất cả lỗi cùng lúc** trước khi build.
-- **Guard dựng sẵn**: `max_length`, `regex` (preset `email`, `phone_vn`, `credit_card`, `api_key`), `keyword`, `embedding`, `decision_model`, `llm_judge`.
+- **Guard dựng sẵn**: `max_length`, `regex` (preset `email`, `phone_vn`, `credit_card`, `api_key`, `cccd`, `email_obfuscated`), `keyword`, `embedding`, `decision_model`, `llm_judge`.
 - **Mặc định fail-closed**: guard lỗi hoặc timeout sẽ `block`, trừ khi đặt `on_error: allow`.
 - **Mở rộng dễ**: thêm guard riêng bằng `@register_guard("ten_type")`, không phải sửa `core/`.
 - **Dùng client có sẵn của bạn**: truyền vào bất kỳ object nào khớp protocol `ChatClient` / `Embedder`; mặc định dùng OpenRouter.
@@ -140,7 +140,7 @@ guardrail = build_guardrail(CONFIG, BASE_DIR)
 | `keyword` | `words` / `file`, `case_sensitive`, `action` | không |
 | `embedding` | `mode` (`deny` / `allow`), `examples`, `model`, `threshold` | embedder |
 | `decision_model` | như `llm_judge`; dùng model nhỏ để sàng lọc trước | chat |
-| `llm_judge` | `model`, `categories`, `threshold`, `prompt` | chat |
+| `llm_judge` | `model`, `categories`, `threshold`, `prompt`, `escape_tags` | chat |
 
 Mọi guard đều nhận thêm `next` (bắt buộc), `category`, `timeout_s` (guard mạng mặc định 10 s) và `on_error`. Đường dẫn file (`file`, `examples`, `prompt`) tính tương đối theo `base_dir` truyền vào `build_guardrail`; trong `main.py` đó là thư mục gốc của repo. Danh sách model id tham khảo nằm ở `ModelId` trong [core/constants.py](core/constants.py), cập nhật bằng `./scripts/sync_models.sh`.
 

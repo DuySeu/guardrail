@@ -14,6 +14,14 @@ PRESETS: Mapping[str, str] = {
     "email": r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}",
     "phone_vn": r"(?<!\d)(?:\+84|0)(?:[\s.-]?\d){9}(?!\d)",
     "credit_card": r"(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)",
+    # Citizen id: 12 digits starting with 0. Any other 12-digit code starting with 0 also matches
+    "cccd": r"(?<!\d)0\d{2}(?:[ .-]?\d{3}){3}(?!\d)",
+    # a (at) b.com, a[at]b[dot]com
+    "email_obfuscated": (
+        r"(?i:(?<![a-z0-9._%+-])[a-z0-9._%+-]+\s*[(\[]\s*at\s*[)\]]\s*[a-z0-9-]+"
+        r"(?:(?:\.|\s*[(\[]\s*dot\s*[)\]]\s*)[a-z0-9-]+)*"
+        r"(?:\.|\s*[(\[]\s*dot\s*[)\]]\s*)[a-z]{2,})"
+    ),
     "api_key": r"\b(?:sk-[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36})\b",
 }
 

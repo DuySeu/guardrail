@@ -65,7 +65,7 @@ Python 3.12 or newer is required (`StrEnum`, PEP 604 types).
 
 ## Step 4: write the config
 
-Start from the example below (the same guards as `CONFIG` in this repo's `main.py`, with file paths changed for the target layout) and keep only the guards the target project needs. Order guards cheap to expensive: rule guards first, network guards (`embedding`, `decision_model`, `llm_judge`) last, so a cheap block avoids a paid call.
+Start from the example below (the same guards as `CONFIG` in this repo's `main.py`, with `escape_tags` on and file paths changed for the target layout) and keep only the guards the target project needs. Order guards cheap to expensive: rule guards first, network guards (`embedding`, `decision_model`, `llm_judge`) last, so a cheap block avoids a paid call.
 
 Put the config in a Python module as a dict and build it with `build_guardrail(config, base_dir, chat_client=..., embedder=...)`. Do not create a YAML file. File paths in the dict (`file`, `examples`, `prompt`) resolve relative to `base_dir`, not the working directory, so pass the directory of the module that holds the dict. With the layout from step 1, in `guardrail_config.py` at the project root:
 
@@ -102,6 +102,7 @@ CONFIG = {
             "model": "perplexity/pplx-decider-flash-v1.3:free",
             "categories": ["prompt_injection", "harmful"],
             "threshold": 0.8,
+            "escape_tags": True,
             "next": "llm_judge",
         },
         {
@@ -109,6 +110,7 @@ CONFIG = {
             "model": "google/gemma-4-31b-it:free",
             "categories": ["prompt_injection", "harmful"],
             "threshold": 0.7,
+            "escape_tags": True,
             "timeout_s": 15,
             "on_error": "block",
             "next": "end",
@@ -139,11 +141,13 @@ Every guard accepts these common keys: `type` (required, unique per stage), `nex
 | type | Extra keys | Network | Score |
 | --- | --- | --- | --- |
 | `max_length` | `limit` (chars, > 0) | no | 1.0 if longer, else 0.0 |
-| `regex` | `presets` (`email`, `phone_vn`, `credit_card`, `api_key`), `patterns` ({label: regex}), `action` (`block` or `redact`), `replacement` | no | 1.0 on match, else 0.0 |
+| `regex` | `presets` (`email`, `phone_vn`, `credit_card`, `api_key`, `cccd`, `email_obfuscated`), `patterns` ({label: regex}), `action` (`block` or `redact`), `replacement` | no | 1.0 on match, else 0.0 |
 | `keyword` | `words` (list), `file` (one word per line), `case_sensitive` (default false), `action` (`block` or `redact`), `replacement` | no | 1.0 on match, else 0.0 |
 | `embedding` | `mode` (`deny`: block if close to an example, `allow`: block if far from all examples), `examples` (file), `model`, `threshold` (0..1) | embedder | similarity (deny) or 1 - similarity (allow) |
-| `llm_judge` | `model`, `categories` (list, at least one), `threshold` (0..1), `prompt` (optional file overriding the system prompt; must contain `{categories}` and `{output_note}`) | chat | judge's 0..1 score |
+| `llm_judge` | `model`, `categories` (list, at least one), `threshold` (0..1), `prompt` (optional file overriding the system prompt; must contain `{categories}` and `{output_note}`), `escape_tags` (default false; turn it on so checked text cannot close its own `<text_to_check>` tag and give the judge instructions) | chat | judge's 0..1 score |
 | `decision_model` | same keys as `llm_judge`; use a small, cheap model as a screening step before `llm_judge` | chat | judge's 0..1 score |
+
+The `cccd` preset matches any 12 digits starting with 0, so it can also mask order or tracking codes of that shape. `email_obfuscated` matches `a (at) b.com` and `a[at]b[dot]com`, so it can also mask text such as `meet (at) cafe.vn`.
 
 Redact without `replacement` writes `[LABEL]`, where the label is the preset or pattern name (regex) or `KEYWORD` (keyword).
 
@@ -199,7 +203,7 @@ Integration rules:
 - Always forward `decision.text`, not the original string, or redaction has no effect.
 - Pass `user_input` to `check_output` so the `decision_model` and `llm_judge` guards see the question as context.
 - `check_output` checks a complete string. For a streamed reply, buffer the full reply before checking it, or accept that only input is guarded for that path.
-- Show the user a generic refusal on block. Log `blocked_by` and `results[].reason` for operators, but do not log the checked text if it may hold personal data.
+- Show the user a generic refusal on block. For operators, log only `blocked_by` and, per result, `category`, `score` and the error class (`error.split(":")[0]`). Never log the checked text, `reason` or the full `error`: a judge model writes `reason` and can quote the text in it, and an error message can hold part of the reply.
 - In a sync codebase, call through the project's existing event loop or `asyncio.run(...)`; do not create a new `Guardrail` per call.
 - `build_guardrail` raises `GuardrailConfigError` for a missing referenced file, an invalid route (see step 4), unknown guard type, invalid params, or a missing `OPENROUTER_API_KEY` when a network guard needs it. Let it fail at startup rather than catching it.
 

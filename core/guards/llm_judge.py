@@ -23,11 +23,16 @@ OUTPUT_NOTE = (
 FENCE = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.DOTALL)
 
 
+# Opening of a wrapper tag, however it is spelled or left unclosed
+WRAPPER_TAG = re.compile(r"<(?=\s*/?\s*(?:text_to_check|user_input)\b)", re.IGNORECASE)
+
+
 class LlmJudgeParams(CommonParams):
     model: str
     categories: list[str] = Field(min_length=1)
     threshold: float = Field(ge=0, le=1)
     prompt: str | None = None
+    escape_tags: bool = False
 
 
 class JudgeResponseError(Exception):
@@ -59,9 +64,9 @@ class LlmJudgeGuard:
             categories=json.dumps(self.params.categories, ensure_ascii=False),
             output_note=OUTPUT_NOTE if is_output else "",
         )
-        user = f"<text_to_check>\n{text}\n</text_to_check>"
+        user = f"<text_to_check>\n{self._escape(text)}\n</text_to_check>"
         if is_output:
-            user = f"<user_input>\n{context.user_input}\n</user_input>\n{user}"
+            user = f"<user_input>\n{self._escape(context.user_input)}\n</user_input>\n{user}"
         reply = await self.chat.complete(
             self.params.model,
             [{"role": "system", "content": system}, {"role": "user", "content": user}],
@@ -79,6 +84,10 @@ class LlmJudgeGuard:
             category=verdict.category,
             reason=verdict.reason,
         )
+
+    # Keep the text from closing its own wrapper tag and posing as instructions
+    def _escape(self, text: str) -> str:
+        return WRAPPER_TAG.sub("&lt;", text) if self.params.escape_tags else text
 
     def _parse(self, reply: str) -> _Verdict:
         fenced = FENCE.match(reply)

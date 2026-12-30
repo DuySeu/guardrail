@@ -26,6 +26,10 @@ def _check(type_name, params, text, base_dir=Path(".")):
         ("credit_card", "thẻ 4111 1111 1111 1111", "năm 2026"),
         ("api_key", "key=sk-abcdefghijklmnop1234", "sk-short"),
         ("api_key", "AKIAABCDEFGHIJKLMNOP", "AKIA123"),
+        ("cccd", "CCCD 012345678901", "mã đơn 112345678901"),
+        ("cccd", "số 001 099 012 345 nhé", "thẻ 0123456789012"),
+        ("email_obfuscated", "gửi a.b (at) example.com", "họp (at) 9.30"),
+        ("email_obfuscated", "a[AT]mail[dot]example[dot]vn", "a@b.co"),
     ],
 )
 def test_preset_matches_hit_and_ignores_miss(preset, hit, miss):
@@ -100,3 +104,9 @@ def test_unknown_preset_raises_config_error():
 def test_missing_keyword_file_raises_config_error(tmp_path):
     with pytest.raises(GuardrailConfigError, match="file not found"):
         _check("keyword", {"file": "missing.txt"}, "x", base_dir=tmp_path)
+
+
+def test_new_presets_mask_only_the_personal_data():
+    params = {"presets": ["cccd", "email_obfuscated"], "action": "redact"}
+    result = _check("regex", params, "CCCD 012345678901, mail a (at) b.com nhé")
+    assert result.text == "CCCD [CCCD], mail [EMAIL_OBFUSCATED] nhé"
