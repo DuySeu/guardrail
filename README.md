@@ -22,6 +22,7 @@ flowchart LR
 - **Ba hành động**: `allow`, `redact` (che PII, văn bản đã che được chuyển cho guard sau), `block` (dừng ngay).
 - **Định tuyến bằng `next`**: mỗi guard chỉ định guard chạy tiếp theo; cấu hình sai (thiếu `next`, vòng lặp, guard không tới được) bị báo **tất cả lỗi cùng lúc** trước khi build.
 - **Guard dựng sẵn**: `max_length`, `regex` (preset `email`, `phone_vn`, `credit_card`, `api_key`), `keyword`, `embedding`, `decision_model`, `llm_judge`.
+- **Chống lách từ cấm** (tự bật bằng `normalize`): bắt chữ bị tách, ký tự ẩn, số thay chữ (`chế tạ0 b0m`), chữ Cyrillic giống Latin. Chi tiết và giới hạn: [INTEGRATE.md](INTEGRATE.md).
 - **Mặc định fail-closed**: guard lỗi hoặc timeout sẽ `block`, trừ khi đặt `on_error: allow`.
 - **Mở rộng dễ**: thêm guard riêng bằng `@register_guard("ten_type")`, không phải sửa `core/`.
 - **Dùng client có sẵn của bạn**: truyền vào bất kỳ object nào khớp protocol `ChatClient` / `Embedder`; mặc định dùng OpenRouter.
@@ -136,8 +137,8 @@ guardrail = build_guardrail(CONFIG, BASE_DIR)
 | type | Tham số chính | Gọi mạng |
 | --- | --- | --- |
 | `max_length` | `limit` | không |
-| `regex` | `presets`, `patterns`, `action`, `replacement` | không |
-| `keyword` | `words` / `file`, `case_sensitive`, `action` | không |
+| `regex` | `presets`, `patterns`, `action`, `replacement`, `normalize` | không |
+| `keyword` | `words` / `file`, `case_sensitive`, `action`, `normalize` | không |
 | `embedding` | `mode` (`deny` / `allow`), `examples`, `model`, `threshold` | embedder |
 | `decision_model` | như `llm_judge`; dùng model nhỏ để sàng lọc trước | chat |
 | `llm_judge` | `model`, `categories`, `threshold`, `prompt` | chat |

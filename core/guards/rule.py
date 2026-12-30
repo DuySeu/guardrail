@@ -1,12 +1,21 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import ClassVar, Literal
 
 from pydantic import Field, model_validator
 
+from ..normalize import (
+    Evasion,
+    KeywordPart,
+    RegexPart,
+    collapse,
+    evasion,
+    fold,
+    original_span,
+)
 from ..registry import CommonParams, GuardDeps, register_guard
 from ..types import Action, GuardContext, GuardrailConfigError, GuardResult
 
@@ -27,6 +36,7 @@ class RegexParams(CommonParams):
     patterns: dict[str, str] = {}
     action: Literal["block", "redact"] = "block"
     replacement: str | None = None
+    normalize: tuple[RegexPart, ...] = ()
 
     @model_validator(mode="after")
     def _check_patterns(self) -> RegexParams:
@@ -44,6 +54,7 @@ class KeywordParams(CommonParams):
     case_sensitive: bool = False
     action: Literal["block", "redact"] = "block"
     replacement: str | None = None
+    normalize: tuple[KeywordPart, ...] = ()
 
     @model_validator(mode="after")
     def _check_source(self) -> KeywordParams:
@@ -83,7 +94,11 @@ class _PatternGuard:
 
     async def check(self, text: str, context: GuardContext) -> GuardResult:
         # Find which named patterns match
-        hits = [label for label, pattern in self.compiled if pattern.search(text)]
+        disguised = self._disguised(text) if self.params.normalize else []
+        found = {label for _, _, label in disguised}
+        hits = [
+            label for label, pattern in self.compiled if label in found or pattern.search(text)
+        ]
         result = GuardResult(
             guard=self.name,
             action=Action.ALLOW,
@@ -97,11 +112,36 @@ class _PatternGuard:
         # Block keeps the text, redact replaces every match
         if self.params.action == "block":
             return replace(result, action=Action.BLOCK, reason=f"matched {hits}")
-        redacted = text
-        for label, pattern in self.compiled:
-            replacement = self.params.replacement or f"[{label.upper()}]"
-            redacted = pattern.sub(lambda _, r=replacement: r, redacted)
+        if self.params.normalize:
+            redacted = self._redact_spans(text, disguised)
+        else:
+            redacted = text
+            for label, pattern in self.compiled:
+                mask = self._mask(label)
+                redacted = pattern.sub(lambda _, r=mask: r, redacted)
         return replace(result, action=Action.REDACT, text=redacted, reason=f"redacted {hits}")
+
+    # Ranges of the original text that match only after normalization, with their label
+    def _disguised(self, text: str) -> list[tuple[int, int, str]]:
+        raise NotImplementedError
+
+    # Mask plain and disguised matches; overlapping ones become a single mask
+    def _redact_spans(self, text: str, disguised: Sequence[tuple[int, int, str]]) -> str:
+        plain = [
+            (m.start(), m.end(), label)
+            for label, pattern in self.compiled
+            for m in pattern.finditer(text)
+        ]
+        pieces: list[str] = []
+        done = 0
+        for start, end, label in sorted([*plain, *disguised], key=lambda s: (s[0], -s[1])):
+            if start >= done:
+                pieces += [text[done:start], self._mask(label)]
+            done = max(done, end)
+        return "".join([*pieces, text[done:]])
+
+    def _mask(self, label: str) -> str:
+        return self.params.replacement or f"[{label.upper()}]"
 
 
 @register_guard("regex")
@@ -116,6 +156,15 @@ class RegexGuard(_PatternGuard):
             self.compiled = [(label, re.compile(src)) for label, src in sources.items()]
         except re.error as exc:
             raise GuardrailConfigError(f"guard '{self.name}': invalid regex: {exc}") from exc
+
+    def _disguised(self, text: str) -> list[tuple[int, int, str]]:
+        folded = fold(text, self.params.normalize)
+        return [
+            (*original_span(folded, match), label)
+            for label, pattern in self.compiled
+            for match in pattern.finditer(folded.text)
+            if match.group()
+        ]
 
 
 @register_guard("keyword")
@@ -134,3 +183,22 @@ class KeywordGuard(_PatternGuard):
         flags = 0 if params.case_sensitive else re.IGNORECASE
         self.compiled = [(self.name, re.compile(rf"(?<!\w)(?:{alternation})(?!\w)", flags))]
 
+        # One extra search per keyword for its disguised forms
+        # ponytail: linear in the list size, prefilter if a list grows past a few thousand
+        self.evasions: list[Evasion] = []
+        for word in words if params.normalize else []:
+            found = evasion(word, params.normalize, flags)
+            if found is None:
+                raise GuardrailConfigError(
+                    f"guard '{self.name}': keyword {word!r} is empty after normalization"
+                )
+            self.evasions.append(found)
+
+    def _disguised(self, text: str) -> list[tuple[int, int, str]]:
+        plain = fold(text, self.params.normalize)
+        collapsed = collapse(fold(text, self.params.normalize, keep_hidden=True))
+        return [
+            (start, end, self.name)
+            for item in self.evasions
+            for start, end in item.find(collapsed if item.collapsed else plain)
+        ]
