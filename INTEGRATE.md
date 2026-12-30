@@ -66,7 +66,7 @@ Python 3.12 or newer is required (`StrEnum`, PEP 604 types).
 
 ## Step 4: write the config
 
-Start from the example below (the same guards as `CONFIG` in this repo's `main.py`, with file paths changed for the target layout) and keep only the guards the target project needs. Order guards cheap to expensive: rule guards first, network guards (`embedding`, `decision_model`, `llm_judge`) last, so a cheap block avoids a paid call.
+Start from the example below (the same guards as `CONFIG` in this repo's `main.py`, with file paths changed for the target layout and `normalize` turned on) and keep only the guards the target project needs. Order guards cheap to expensive: rule guards first, network guards (`embedding`, `decision_model`, `llm_judge`) last, so a cheap block avoids a paid call.
 
 Put the config in a Python module as a dict and build it with `build_guardrail(config, base_dir, chat_client=..., embedder=...)`. Do not create a YAML file. File paths in the dict (`file`, `examples`, `prompt`) resolve relative to `base_dir`, not the working directory, so pass the directory of the module that holds the dict. With the layout from step 1, in `guardrail_config.py` at the project root:
 
@@ -81,12 +81,14 @@ CONFIG = {
         {
             "type": "regex",
             "presets": ["email", "phone_vn", "credit_card"],
+            "normalize": ["unicode"],
             "action": "redact",
             "next": "keyword",
         },
         {
             "type": "keyword",
-            "file": "guardrail/prompt/denylist.txt",
+            "file": "guardrail/prompt/denylist_vi_en.txt",
+            "normalize": ["unicode", "tone", "spacing", "leet"],
             "action": "block",
             "next": "embedding",
         },
@@ -116,7 +118,13 @@ CONFIG = {
         },
     ],
     "output": [
-        {"type": "regex", "presets": ["api_key", "email"], "action": "redact", "next": "end"},
+        {
+            "type": "regex",
+            "presets": ["api_key", "email"],
+            "normalize": ["unicode"],
+            "action": "redact",
+            "next": "end",
+        },
     ],
 }
 ```
@@ -129,7 +137,7 @@ Every guard must have `next`: the `type` of the guard to run after this one pass
 
 `build_guardrail` validates the routes before building anything and raises one `GuardrailConfigError` that lists every problem at once: a missing `next`, a `next` that is not a guard type in the same stage, a duplicate type, a cycle, a guard unreachable from the first guard, or a `name` key.
 
-If `base_dir` is the copied folder instead (for example the module holding `CONFIG` lives inside it), the paths become `prompt/denylist.txt` and `prompt/jailbreaks.txt`.
+If `base_dir` is the copied folder instead (for example the module holding `CONFIG` lives inside it), the paths become `prompt/denylist_vi_en.txt` and `prompt/jailbreaks.txt`.
 
 `guardrail/prompt/denylist.txt` and `guardrail/prompt/jailbreaks.txt` (copied from `core/prompt/`) are small samples. `denylist_vi_en.txt` is a longer Vietnamese and English starter list made of phrases that are unlikely in normal messages. Tell the user they should replace them with lists for their own domain; one entry per line, blank lines are ignored.
 
@@ -283,4 +291,4 @@ Raise from `check` on failure; the pipeline turns it into a result per `on_error
 
 - Write a test that builds the real `CONFIG` with fake clients (objects implementing the two protocols, returning fixed values) and asserts that a denylisted input is blocked, an email in the input is redacted in `decision.text`, and a normal input is allowed. Tests must not call the network.
 - Run the target project's own lint and test commands and report the output.
-- Report to the user: where the folder was copied, the module that holds `CONFIG`, which guards are on, whether `OPENROUTER_API_KEY` must be set, and that the sample `guardrail/prompt/denylist.txt` / `guardrail/prompt/jailbreaks.txt` need domain-specific content.
+- Report to the user: where the folder was copied, the module that holds `CONFIG`, which guards are on, whether `OPENROUTER_API_KEY` must be set, and that the sample `guardrail/prompt/denylist_vi_en.txt` / `guardrail/prompt/jailbreaks.txt` need domain-specific content.
